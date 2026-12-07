@@ -77,3 +77,27 @@ for (let k = 0; k < m; k++) {
 fs.writeFileSync(dst, out);
 const mb = (out.length / 1048576).toFixed(1);
 console.log(`wrote ${dst}  ${m}/${n} splats  ${mb} MB  (dropped ${n - m} oversized)`);
+
+/* ---------------------------------------------------------------
+ * 深度代理（depth.bin）：只保留点中心与半径，供视频投影做遮挡。
+ * 16 B/点（pos f32×3 + radius f32×1），按 stride 抽样，体积约为 .splat 的 1/6。
+ * Spark 不写主深度，合成器需要这张图才能把投影贴合到点云表面。
+ * --------------------------------------------------------------- */
+const DEPTH_STRIDE = 3;
+const dCount = Math.floor(m / DEPTH_STRIDE);
+const depth = Buffer.allocUnsafe(dCount * 16);
+const dPos = new Float32Array(depth.buffer, depth.byteOffset, dCount * 3);
+const dRad = new Float32Array(depth.buffer, depth.byteOffset + dCount * 12, dCount);
+const expand = Math.sqrt(DEPTH_STRIDE);
+
+for (let k = 0; k < dCount; k++) {
+  const s = k * DEPTH_STRIDE;
+  dPos[k * 3] = f32[s * 8];
+  dPos[k * 3 + 1] = f32[s * 8 + 1];
+  dPos[k * 3 + 2] = f32[s * 8 + 2];
+  dRad[k] = Math.max(f32[s * 8 + 3], f32[s * 8 + 4], f32[s * 8 + 5]) * expand;
+}
+
+const depthDst = dst.replace(/model\.splat$/, 'depth.bin');
+fs.writeFileSync(depthDst, depth);
+console.log(`wrote ${depthDst}  ${dCount} points  ${(depth.length / 1048576).toFixed(1)} MB  (1/${DEPTH_STRIDE})`);

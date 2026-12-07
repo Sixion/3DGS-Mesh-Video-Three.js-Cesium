@@ -1,5 +1,5 @@
 /**
- * 平遥古城 · 市楼广场
+ * 古建街区 · 三维实景融合（演示场景，建筑为程序化生成）
  * Cesium（地理场景 / 相机） + three.js（3DGS + Mesh + 视频投影）
  */
 import * as THREE from 'three';
@@ -11,6 +11,7 @@ import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { createChannels, updateChannelMatrices, buildChannelLayer } from './scene/channels.js';
 import { SyntheticFeed } from './scene/feed.js';
 import { Compositor } from './render/composite.js';
+import { SplatDepth } from './render/splatDepth.js';
 import { createUI } from './ui.js';
 import { envTexture } from './textures.js';
 
@@ -105,7 +106,9 @@ const USE_SPARK = true;
 const spark = USE_SPARK ? new SparkRenderer({
   renderer,
   depthTest: true,
-  depthWrite: true,
+  // Spark 最终是“全屏合成”的 quad，写深度只会在整片区域留下 quad 自身的 z，
+  // 反而污染主深度缓冲；点云表面深度改由 SplatDepth 单独出图（见下）
+  depthWrite: false,
   maxStdDev: 2.15,
   minAlpha: 0.015,
   sortRadial: true,
@@ -163,6 +166,21 @@ if (!USE_SPARK || !lion) {
   native.points.scale.setScalar(0.82);
   splatGroup.add(native.points);
   lion = native;
+}
+
+/* --------------------------------------- 3DGS 深度代理（投影遮挡用） */
+// 后台加载，不阻塞首屏；就绪前投影回落到几何深度（不影响其它功能）。
+// 延后到首屏渲染之后再拉：单线程静态服务器上，9.8MB 的代理会和视频抢带宽，
+// 抢在前面会让监控面板先黑屏几秒。
+let splatDepth = null;
+if (lion && lion.mesh) {
+  const startDepthProxy = () => {
+    SplatDepth.load('./assets/depth.bin')
+      .then((sd) => { splatDepth = sd; })
+      .catch((err) => console.warn('3DGS 深度代理不可用：', err));
+  };
+  if (document.readyState === 'complete') setTimeout(startDepthProxy, 1200);
+  else window.addEventListener('load', () => setTimeout(startDepthProxy, 1200), { once: true });
 }
 
 ui.setLoader(0.56, '重建 3DGS 古槐点云');
@@ -466,6 +484,15 @@ function frame(now) {
 
   compositor.setProjection(selected, videoOn ? opacity : 0, depthOn, 62, t);
   compositor.setVideo(previewFeed ? previewFeed.texture : null, videoOn);
+
+  // 点云表面深度预渲染：让视频投影贴在 3DGS 模型上，而不是穿到它背后
+  const splatDepthOn = !!splatDepth && splatGroup.visible;
+  if (splatDepthOn) {
+    splatDepth.setSize(dbSize.x, dbSize.y);
+    splatDepth.render(renderer, camera, lion.mesh);
+  }
+  compositor.setSplatDepth(splatDepth ? splatDepth.texture : null, splatDepthOn);
+
   compositor.renderWorld(scene, camera);
   compositor.composite(camera);
   compositor.renderOverlay(scene, camera);
@@ -497,4 +524,4 @@ function frame(now) {
 ui.finishLoading();
 requestAnimationFrame(frame);
 
-window.__demo = { viewer, scene, camera, channels, lion, tree, site, selectChannel, flyToView, flyToPose, compositor, feeds, layer, ui, sun, renderer, THREE, spark, marker, pick: handleScenePick, ray: _ray };
+window.__demo = { viewer, scene, camera, channels, lion, tree, site, selectChannel, flyToView, flyToPose, splatDepth,compositor, feeds, layer, ui, sun, renderer, THREE, spark, marker, splatGroup, pick: handleScenePick, ray: _ray, getSplatDepth: () => splatDepth };

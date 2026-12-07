@@ -26,7 +26,7 @@ export const CHANNEL_DEFS = [
     res: '2560×1440', codec: 'H.265', fps: 30,
   },
   {
-    id: 'cam-04', name: 'CAM-04 市楼北望', short: 'CAM-04',
+    id: 'cam-04', name: 'CAM-04 楼阁北望', short: 'CAM-04',
     sub: '北城墙 · 8.8m · 长焦', color: '#7fb6ff',
     pos: V(0, 8.8, -38), target: V(0, 6.5, -8), fovH: 36, far: 100,
     res: '1920×1080', codec: 'H.264', fps: 25,

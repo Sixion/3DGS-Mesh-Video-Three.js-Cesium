@@ -1,5 +1,5 @@
 /**
- * 场景构建：市楼、牌楼、店铺、城墙、地面、古树、行人
+ * 场景构建：楼阁、牌楼、店铺、城墙、地面、古树、行人
  * 全部为程序化 Mesh（无外部资源），并同步产出用于视频画面的“代理体积”
  */
 import * as THREE from 'three';
@@ -43,7 +43,7 @@ function loadMaterials() {
     color: 0x8e1f16, emissive: 0xff4a2a, emissiveIntensity: 1.35, roughness: 0.6,
   });
   M.plaque = new THREE.MeshStandardMaterial({ map: plaqueTexture('市 楼', '平 遥 古 城'), roughness: 0.55, metalness: 0.2 });
-  M.plaque2 = new THREE.MeshStandardMaterial({ map: plaqueTexture('市楼广场'), roughness: 0.55, metalness: 0.2 });
+  M.plaque2 = new THREE.MeshStandardMaterial({ map: plaqueTexture('古街'), roughness: 0.55, metalness: 0.2 });
   M.trunk = new THREE.MeshStandardMaterial({ color: 0x4a3b2c, roughness: 0.95 });
   M.leaf = new THREE.MeshStandardMaterial({ color: 0x53663f, roughness: 0.9, flatShading: true });
   M.leafDark = new THREE.MeshStandardMaterial({ color: 0x3f5233, roughness: 0.9, flatShading: true });
@@ -475,7 +475,7 @@ export function buildSite() {
 
   const blobs = [];   // 3DGS / 植被：在监控画面中以点云团呈现
 
-  /* 市楼 */
+  /* 中心楼阁 */
   const tower = buildTower();
   tower.position.set(0, 0, -8);
   meshGroup.add(tower);

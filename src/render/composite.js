@@ -17,6 +17,7 @@ varying vec2 vUv;
 
 uniform sampler2D tColor;
 uniform sampler2D tDepth;
+uniform sampler2D tSplatDepth;
 uniform sampler2D tVideo;
 uniform mat4 uInvProj;
 uniform mat4 uInvView;
@@ -27,6 +28,24 @@ uniform float uDepthOn;
 uniform float uTime;
 uniform float uRadius;
 uniform float uHasVideo;
+uniform float uSplatOn;
+uniform vec2 uSplatTexel;
+
+/**
+ * 点云表面深度 = min 值滤波后的 3DGS 深度。
+ * Spark 只做 alpha 累加、不写主深度，若直接用 tDepth，投影会按“背后的背景”
+ * 求 UV，表现为穿过模型。这里取 3x3 邻域最小值把点与点之间的 1~2 像素缝隙填掉，
+ * 让遮挡边界连续。
+ */
+float splatDepth(vec2 uv) {
+  float d = texture2D(tSplatDepth, uv).x;
+  vec2 o = uSplatTexel * 1.25;
+  d = min(d, texture2D(tSplatDepth, uv + vec2(o.x, 0.0)).x);
+  d = min(d, texture2D(tSplatDepth, uv - vec2(o.x, 0.0)).x);
+  d = min(d, texture2D(tSplatDepth, uv + vec2(0.0, o.y)).x);
+  d = min(d, texture2D(tSplatDepth, uv - vec2(0.0, o.y)).x);
+  return d;
+}
 
 void main() {
   vec4 src = texture2D(tColor, vUv);
@@ -35,7 +54,10 @@ void main() {
 
   // 仅对“有几何体”的像素做投影（alpha 为 0 即天空/空白，跳过）
   if (uHasVideo > 0.5 && uOpacity > 0.002 && src.a > 0.004) {
+    // 场景几何深度 与 点云表面深度 取近者：点云挡住的像素按点云表面贴合，
+    // 否则投影会从模型“穿”到背后的地面/墙上
     float d = texture2D(tDepth, vUv).x;
+    if (uSplatOn > 0.5) d = min(d, splatDepth(vUv));
 
     vec3 world;
     if (uDepthOn > 0.5) {
@@ -61,21 +83,27 @@ void main() {
         float edge = smoothstep(0.0, feather, uv.x) * smoothstep(0.0, feather, 1.0 - uv.x)
                    * smoothstep(0.0, feather, uv.y) * smoothstep(0.0, feather, 1.0 - uv.y);
         float dist = distance(world, uProjPos);
-        // 投影随距离快速衰减：相机附近（点云/广场）贴合最实，远处自然淡出，
-        // 否则整个广场都会被均匀铺上一层“白雾”
-        float atten = clamp(1.18 - dist * 0.021, 0.0, 1.0);
-        atten *= atten;
+        // 投影亮度随投距缓慢衰减（真实投影机也就是这个量级）。
+        // 早先为了压掉"整片广场发白"，衰减得很陡，结果 10~20 m 处只剩六七成，
+        // 投影永远像蒙了层雾 —— 那个问题的真因是深度错位把画面铺满了屏幕，
+        // 深度修好后衰减就可以回到正常范围。
+        float atten = 1.0 - smoothstep(30.0, 100.0, dist) * 0.8;
 
         vec3 vid = texture2D(tVideo, uv).rgb;
-        float w = uOpacity * edge * atten;
+        float w = clamp(uOpacity * edge * atten, 0.0, 1.0);
         // 轻微的投影机刷新闪烁
         w *= 0.985 + 0.015 * sin(uTime * 21.0);
-        // 投影光按表面反照率调制：石面纹理与阴影仍然可见，同时画面可读
-        float albedo = clamp(dot(col, vec3(0.32, 0.55, 0.13)), 0.0, 1.0);
-        vec3 lit = vid * (0.72 + 0.80 * albedo);
-        col = mix(col, lit, clamp(w, 0.0, 1.0));
-        col = min(col + vid * w * 0.22, vec3(1.35));
-        alpha = max(alpha, w * 0.06);
+        // 投影光按表面反照率调制：保留石面纹理与阴影
+        float albedo = clamp(dot(col, vec3(0.30, 0.55, 0.15)), 0.0, 1.0);
+        vec3 img = vid * (0.90 + 0.26 * albedo);
+        // 混合强度随「投影强度」渐进：中档只是一层薄薄的光，不糊掉点云细节；
+        // 拉满时完全成像（×1.0），不再是"半透明的鬼影"
+        float cover = smoothstep(0.25, 0.95, uOpacity);
+        float strength = clamp(w * (0.30 + 0.70 * cover * cover), 0.0, 1.0);
+        col = mix(col, img, strength);
+        // 关键：投影覆盖处补足 alpha。叠加画布与 Cesium 是按 alpha 混合的，
+        // 点云自身 alpha < 1，投影会被底图稀释 —— 这就是“强度拉满仍然透明”的原因。
+        alpha = max(alpha, clamp(strength * 1.7, 0.0, 1.0));
       }
     }
   }
@@ -111,6 +139,7 @@ export class Compositor {
       uniforms: {
         tColor: { value: this.rt.texture },
         tDepth: { value: this.depthTexture },
+        tSplatDepth: { value: null },
         tVideo: { value: null },
         uInvProj: { value: new THREE.Matrix4() },
         uInvView: { value: new THREE.Matrix4() },
@@ -121,6 +150,8 @@ export class Compositor {
         uTime: { value: 0 },
         uRadius: { value: 90 },
         uHasVideo: { value: 0 },
+        uSplatOn: { value: 0 },
+        uSplatTexel: { value: new THREE.Vector2(1 / 2, 1 / 2) },
       },
       vertexShader: COMPOSITE_VERT,
       fragmentShader: COMPOSITE_FRAG,
@@ -149,6 +180,16 @@ export class Compositor {
   setVideo(texture, hasVideo) {
     this.material.uniforms.tVideo.value = texture;
     this.material.uniforms.uHasVideo.value = hasVideo ? 1 : 0;
+  }
+
+  /** 点云深度代理：用于把投影贴合到 3DGS 表面（而非它背后的背景） */
+  setSplatDepth(texture, on) {
+    const u = this.material.uniforms;
+    u.tSplatDepth.value = texture;
+    u.uSplatOn.value = texture && on ? 1 : 0;
+    if (texture) {
+      u.uSplatTexel.value.set(1 / texture.image.width, 1 / texture.image.height);
+    }
   }
 
   setProjection(channel, opacity, depthOn, radius, time) {
