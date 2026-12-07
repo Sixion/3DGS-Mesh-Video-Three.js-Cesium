@@ -338,6 +338,9 @@ function selectChannel(id, fromScene = false) {
 function setLayer(key, on) {
   if (key === 'mesh') site.meshGroup.visible = on;
   if (key === 'splats') splatGroup.visible = on;
+  // 示例古树虽然在 splatGroup 下，但用 visible 单独控制：
+  // 主渲染与投影机阴影图都会跳过 visible=false 的对象。
+  if (key === 'tree') tree.points.visible = on;
   if (key === 'video') { videoOn = on; ui.setProjectionState(on); }
   if (key === 'frustum') layer.frustumGroup.visible = on;
   if (key === 'icon') layer.iconGroup.visible = on;

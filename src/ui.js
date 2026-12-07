@@ -31,6 +31,7 @@ export function createUI(handlers) {
     'tg-frustum': (v) => handlers.onLayer('frustum', v),
     'tg-icon': (v) => handlers.onLayer('icon', v),
     'tg-people': (v) => handlers.onLayer('people', v),
+    'tg-tree': (v) => handlers.onLayer('tree', v),
     'tg-depth': (v) => handlers.onDepth(v),
   };
   for (const [id, fn] of Object.entries(toggles)) {
