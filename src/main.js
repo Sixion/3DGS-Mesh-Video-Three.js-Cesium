@@ -496,7 +496,7 @@ function frame(now) {
     splatDepth.setSize(dbSize.x, dbSize.y);
     splatDepth.render(renderer, camera, lion.mesh);
   }
-  compositor.setSplatDepth(splatDepth ? splatDepth.texture : null, splatDepthOn);
+  compositor.setSplatDepth(splatDepth ? splatDepth.depthTexture : null, splatDepthOn);
 
   // 投影机视角深度图：让 3DGS / 建筑挡住投向它们背后的光
   const shadowOn = videoOn && depthOn;
