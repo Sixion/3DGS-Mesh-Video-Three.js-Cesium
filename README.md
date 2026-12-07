@@ -1,24 +1,51 @@
 # 平遥古城 · 市楼广场 —— 3DGS × Mesh × 监控视频投影融合演示
 
-> 已接入文件夹内的真实资产：`2c11a903.ply`（3DGS 实景重建）与 `32fd0bd5…raw.mp4`（监控视频）。
+基于 **Cesium + three.js** 的同一场景融合展示：程序化 Mesh 古建（市楼 / 牌楼 / 店铺 / 城墙）与
+**3DGS 实景重建点云**（Spark 渲染）落在同一地理场景中，并把**监控相机画面按深度反投影贴合到三维表面**，
+实现"场景 ↔ 视频"双向联动。
 
-基于 **Cesium + three.js** 的同一场景融合展示：程序化 Mesh 古建（市楼 / 牌楼 / 店铺 / 城墙）、
-3DGS（3D Gaussian Splatting）实景重建点云（石狮、古槐）落在同一地理场景中，
-并把**监控相机画面按深度反投影贴合到三维表面**，实现"场景 ↔ 视频"双向联动。
+![全景](screenshots/01-全景.png)
 
-> 全部资源本地化（`vendor/`），无外网依赖，双击 `start.bat` 即可运行。
+| 3DGS 近景 | 投影贴合 |
+|---|---|
+| ![3DGS](screenshots/02-3DGS近景-Spark.png) | ![投影](screenshots/03-投影贴合点云.png) |
+
+> 全部运行时资源本地化（`vendor/`），无外网依赖，`python -m http.server` 起服务即可运行。
 
 ---
 
 ## 1. 运行
 
 ```bash
-# Windows：双击 start.bat，或
-python -m http.server 8080
+git clone https://github.com/Sixion/3DGS-Mesh-Video-Three.js.git
+cd 3DGS-Mesh-Video-Three.js
+python -m http.server 8080     # Windows 也可双击 start.bat
 # 浏览器打开 http://127.0.0.1:8080/index.html
 ```
 
 必须通过 HTTP 访问（Cesium 的 Worker/Assets 与 ES Module 都不支持 `file://`）。
+
+### 仓库里有什么 / 没有什么
+
+| 内容 | 是否入库 | 说明 |
+|---|---|---|
+| `src/`、`styles/`、`index.html`、`tools/` | ✅ | 全部源码与转换脚本 |
+| `vendor/`（Cesium / three / Spark） | ✅ | 28 MB，保证 clone 下来即可运行 |
+| `assets/model.splat` | ✅ | 59 MB，1,933,549 个高斯的最终渲染资产 |
+| `assets/video.mp4` | ✅ | 1.8 MB 演示视频 |
+| `screenshots/` | ✅ | 说明文档引用 |
+| `2c11a903.ply` | ❌ | 439 MB，超出 GitHub 单文件限制；需自备 |
+| `assets/gauss.bin` | ❌ | 60 MB 中间产物，可由脚本从 PLY 重建 |
+
+换模型或重建点云时，把原始 PLY 放到仓库根目录，再跑：
+
+```bash
+node tools/convert_ply.mjs 2c11a903.ply 1947063 3.4 "0,0,-1.5707963"
+node tools/convert_splat.mjs assets/gauss.bin assets/model.splat
+```
+
+> `assets/model.splat` 为 59 MB，超过 GitHub 建议的 50 MB（未超 100 MB 硬限制）。
+> 若后续频繁改动，建议改用 Git LFS：`git lfs track "*.splat"`。
 
 ---
 
