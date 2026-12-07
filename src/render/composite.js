@@ -18,6 +18,7 @@ varying vec2 vUv;
 uniform sampler2D tColor;
 uniform sampler2D tDepth;
 uniform sampler2D tSplatDepth;
+uniform sampler2D tProjDepth;
 uniform sampler2D tVideo;
 uniform mat4 uInvProj;
 uniform mat4 uInvView;
@@ -30,6 +31,41 @@ uniform float uRadius;
 uniform float uHasVideo;
 uniform float uSplatOn;
 uniform vec2 uSplatTexel;
+uniform float uShadowOn;
+uniform vec2 uShadowTexel;
+uniform vec2 uProjNearFar;
+
+/**
+ * 投影方向的遮挡判定：把当前像素的世界点投回投影机深度图，
+ * 若该方向上已有更近的表面（点云 / 建筑），就只能接收更弱的投影光。
+ * 2x2 PCF 软化边缘，避免遮挡边界出现锯齿。
+ */
+float projectorVisibility(vec4 clip) {
+  if (uShadowOn < 0.5 || clip.w <= 0.05) return 1.0;
+  vec3 pc = clip.xyz / clip.w;
+  vec2 suv = pc.xy * 0.5 + 0.5;
+  if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) return 1.0;
+  float recv = pc.z * 0.5 + 0.5;
+  // 透视深度是非线性的，直接比 [0,1] 会让近处一点点偏差就被误判成“被挡住”。
+  // 换算成投影机空间的线性距离再比较，容差以米为单位更稳。
+  float n = uProjNearFar.x, f = uProjNearFar.y;
+  float recvZ = (n * f) / max(f - recv * (f - n), 1e-4);
+  float occ = 0.0;
+  vec2 o = uShadowTexel;
+  vec4 taps = vec4(
+    texture2D(tProjDepth, suv).x,
+    texture2D(tProjDepth, suv + vec2(o.x, 0.0)).x,
+    texture2D(tProjDepth, suv + vec2(0.0, o.y)).x,
+    texture2D(tProjDepth, suv + o).x
+  );
+  for (int i = 0; i < 4; i++) {
+    float bz = (n * f) / max(f - taps[i] * (f - n), 1e-4);
+    // 0.45 m 容差：模型自身几厘米~几十厘米的体块厚度不算遮挡，
+    // 但墙面在模型后 5~10 m 就会被正常挡住
+    if (bz + 0.45 < recvZ) occ += 1.0;
+  }
+  return 1.0 - 0.25 * occ;
+}
 
 /**
  * 点云表面深度 = min 值滤波后的 3DGS 深度。
@@ -91,6 +127,8 @@ void main() {
 
         vec3 vid = texture2D(tVideo, uv).rgb;
         float w = clamp(uOpacity * edge * atten, 0.0, 1.0);
+        // 3DGS / Mesh 在投影机方向挡住的地方不接收投影（不会被“穿过去”照亮）
+        w *= projectorVisibility(clip);
         // 轻微的投影机刷新闪烁
         w *= 0.985 + 0.015 * sin(uTime * 21.0);
         // 投影光按表面反照率调制：保留石面纹理与阴影
@@ -140,6 +178,7 @@ export class Compositor {
         tColor: { value: this.rt.texture },
         tDepth: { value: this.depthTexture },
         tSplatDepth: { value: null },
+        tProjDepth: { value: null },
         tVideo: { value: null },
         uInvProj: { value: new THREE.Matrix4() },
         uInvView: { value: new THREE.Matrix4() },
@@ -152,6 +191,9 @@ export class Compositor {
         uHasVideo: { value: 0 },
         uSplatOn: { value: 0 },
         uSplatTexel: { value: new THREE.Vector2(1 / 2, 1 / 2) },
+        uShadowOn: { value: 0 },
+        uShadowTexel: { value: new THREE.Vector2(1 / 1024, 1 / 1024) },
+        uProjNearFar: { value: new THREE.Vector2(0.3, 100) },
       },
       vertexShader: COMPOSITE_VERT,
       fragmentShader: COMPOSITE_FRAG,
@@ -190,6 +232,21 @@ export class Compositor {
     if (texture) {
       u.uSplatTexel.value.set(1 / texture.image.width, 1 / texture.image.height);
     }
+  }
+
+  /** 投影机视角阴影图：让点云和建筑挡住投向其背后的光 */
+  setProjectionShadow(texture, on) {
+    const u = this.material.uniforms;
+    u.tProjDepth.value = texture;
+    u.uShadowOn.value = texture && on ? 1 : 0;
+    if (texture) {
+      u.uShadowTexel.value.set(1 / texture.image.width, 1 / texture.image.height);
+    }
+  }
+
+  /** 投影机 near/far 用于把深度换算成线性距离 */
+  setProjClip(near, far) {
+    this.material.uniforms.uProjNearFar.value.set(near, far);
   }
 
   setProjection(channel, opacity, depthOn, radius, time) {

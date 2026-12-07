@@ -12,6 +12,7 @@ import { createChannels, updateChannelMatrices, buildChannelLayer } from './scen
 import { SyntheticFeed } from './scene/feed.js';
 import { Compositor } from './render/composite.js';
 import { SplatDepth } from './render/splatDepth.js';
+import { ProjectionShadow, SHADOW_LAYER } from './render/projectionShadow.js';
 import { createUI } from './ui.js';
 import { envTexture } from './textures.js';
 
@@ -98,6 +99,8 @@ await wait();
 
 const site = buildSite();
 scene.add(site.root);
+// layer 2 = 参与「投影机方向遮挡」的物体（与图层显隐用的 0/1 互不影响）
+site.root.traverse((o) => { if (o.isMesh) o.layers.enable(SHADOW_LAYER); });
 
 /* ------------------------------------------------------- Spark 3DGS */
 // World Labs 的 3DGS 渲染库：EWA 投影 + 全局深度排序 + 每点椭球，
@@ -176,7 +179,7 @@ let splatDepth = null;
 if (lion && lion.mesh) {
   const startDepthProxy = () => {
     SplatDepth.load('./assets/depth.bin')
-      .then((sd) => { splatDepth = sd; })
+      .then((sd) => { sd.points.layers.enable(SHADOW_LAYER); splatDepth = sd; })
       .catch((err) => console.warn('3DGS 深度代理不可用：', err));
   };
   if (document.readyState === 'complete') setTimeout(startDepthProxy, 1200);
@@ -189,6 +192,7 @@ await wait();
 const treeData = makeTreeSplats(26000, 9);
 const tree = new SplatField('tree', treeData, { baseScale: 1 });
 tree.points.position.set(-15.5, 0, -3);
+tree.points.layers.enable(SHADOW_LAYER);
 splatGroup.add(tree.points);
 
 /* ------------------------------------------------------------- 通道 */
@@ -244,6 +248,7 @@ const marker = new THREE.Group();
 }
 
 const compositor = new Compositor(renderer);
+const projectionShadow = new ProjectionShadow(1024);
 
 /* ============================================================ 状态 */
 let selected = channels[0];
@@ -493,6 +498,12 @@ function frame(now) {
   }
   compositor.setSplatDepth(splatDepth ? splatDepth.texture : null, splatDepthOn);
 
+  // 投影机视角深度图：让 3DGS / 建筑挡住投向它们背后的光
+  const shadowOn = videoOn && depthOn;
+  if (shadowOn) projectionShadow.render(renderer, scene, selected.camera, splatDepthOn ? splatDepth : null);
+  compositor.setProjectionShadow(projectionShadow.depthTexture, shadowOn);
+  compositor.setProjClip(selected.camera.near, selected.camera.far);
+
   compositor.renderWorld(scene, camera);
   compositor.composite(camera);
   compositor.renderOverlay(scene, camera);
@@ -524,4 +535,4 @@ function frame(now) {
 ui.finishLoading();
 requestAnimationFrame(frame);
 
-window.__demo = { viewer, scene, camera, channels, lion, tree, site, selectChannel, flyToView, flyToPose, splatDepth,compositor, feeds, layer, ui, sun, renderer, THREE, spark, marker, splatGroup, pick: handleScenePick, ray: _ray, getSplatDepth: () => splatDepth };
+window.__demo = { viewer, scene, camera, channels, lion, tree, site, selectChannel, flyToView, flyToPose, splatDepth,compositor, feeds, layer, ui, sun, renderer, THREE, spark, marker, splatGroup, projectionShadow, pick: handleScenePick, ray: _ray, getSplatDepth: () => splatDepth };

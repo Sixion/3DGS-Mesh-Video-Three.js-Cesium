@@ -116,6 +116,22 @@ Spark 是「逐点 alpha 累积 → 全屏合成」的路径，**从不向主深
 ![开启点云深度遮挡：投影贴在模型表面](screenshots/03-投影贴合点云.png)
 ![关闭点云深度遮挡：投影穿过模型](screenshots/04-关闭点云深度对照.png)
 
+### 投影机方向的遮挡（阴影）
+
+上面解决的是「用哪个深度求 UV」，但投影本质上是一束光：3DGS 模型和建筑挡在
+投影机与地面之间时，背后的地面应该处在阴影里，否则画面会从模型旁边"穿过去"照亮它。
+
+`src/render/projectionShadow.js` 从选中通道的相机再渲一张深度图：
+
+- 用 layer 2 单独标记投影体（Mesh / 原生点云 / 3DGS 深度代理），与场景主渲染的 0/1 图层互不干扰，
+  Spark 的全屏合成、视锥、图标都不会进阴影图；
+- 合成时把重建出的世界点投回投影机深度图，用**线性距离**比较（透视深度非线性，直接比
+  `[0,1]` 会把近处几厘米的偏差误判成遮挡），容差 0.45 m，2×2 PCF 软化边缘；
+- 关闭「深度融合」或「视频投影」时自动停用，关闭 3DGS 图层时点云也不再投影阴影。
+
+![开启投影机遮挡](screenshots/05-投影遮挡开启.png)
+![关闭投影机遮挡：模型背后的地面被照亮](screenshots/06-投影遮挡关闭.png)
+
 ### 视频：`32fd0bd5…raw.mp4` → `assets/video.mp4`
 
 - 1280×720、8.5 s 循环；用 `<video muted loop playsinline>` 解码（Chrome 允许静音自动播放）。
@@ -169,7 +185,8 @@ src/
   ui.js               面板、通道列表、缩略图、时钟
   scene/site.js       楼阁 / 牌楼 / 店铺 / 城墙 / 树 / 行人（并产出监控画面用的代理体积）
   scene/splats.js     3DGS 渲染器（回退用）+ SDF 采样生成点云
-  render/splatDepth.js 点云深度代理：给视频投影做遮挡
+  render/splatDepth.js      点云深度代理：投影按点云表面贴合
+  render/projectionShadow.js 投影机视角深度图：点云/建筑挡住投向背后的光
   scene/channels.js   4 路监控通道、视锥、图标
   scene/feed.js       按通道位姿实时绘制"监控画面"（与三维场景共用几何，投影后自然对齐）
   render/composite.js RT + 深度重建 + 视频融合合成
