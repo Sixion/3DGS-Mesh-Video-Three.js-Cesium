@@ -328,17 +328,11 @@ function selectChannel(id, fromScene = false) {
   selected = ch;
   layer.select(id);
   ui.setActiveChannel(ch);
-  if (!fromScene) {
-    const dir = ch.target.clone().sub(ch.pos).normalize();
-    const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0)).normalize();
-    // 侧后方观察：避免相机立杆挡住视线
-    const pos = ch.pos.clone()
-      .addScaledVector(dir, -6.2)
-      .addScaledVector(right, 2.4)
-      .add(new THREE.Vector3(0, 1.9, 0));
-    flyToPose(viewer, pos, ch.target, { duration: 1.8 });
-    ui.toast(`已定位至 ${ch.name} · 视锥已展开`);
-  }
+  // 直接切到投影机机位：视点与监控相机重合、朝向其 target，
+  // 从投影机的角度看出去，正好覆盖它投出的画面范围。
+  // 面板通道与场景相机图标走同一逻辑，点击即切换。
+  flyToPose(viewer, ch.pos, ch.target, { duration: fromScene ? 1.3 : 1.6 });
+  ui.toast(`已切换至 ${ch.short} 投影视角 · 视锥已展开`);
 }
 
 function setLayer(key, on) {
@@ -403,7 +397,6 @@ function handleScenePick(clientX, clientY) {
   if (iconHits.length) {
     const id = iconHits[0].object.userData.channelId;
     selectChannel(id, true);
-    ui.toast(`视频面板已切换至 ${channels.find((c) => c.id === id).name}`);
     return;
   }
 
