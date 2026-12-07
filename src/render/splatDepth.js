@@ -121,8 +121,6 @@ export class SplatDepth {
     const prevTarget = renderer.getRenderTarget();
     const prevClear = renderer.getClearColor(new THREE.Color());
     const prevAlpha = renderer.getClearAlpha();
-    const prevAutoClear = renderer.autoClear;
-    renderer.autoClear = false;
     camera.layers.set(0);
     renderer.setRenderTarget(this.rt);
     // 背景必须填深度 1.0（远），未被点覆盖的像素才不会误判成“最近点”
@@ -131,7 +129,6 @@ export class SplatDepth {
     renderer.render(this.scene, camera);
     renderer.setRenderTarget(prevTarget);
     renderer.setClearColor(prevClear, prevAlpha);
-    renderer.autoClear = prevAutoClear;
   }
 
   dispose() {
