@@ -83,6 +83,16 @@ float splatDepth(vec2 uv) {
   return d;
 }
 
+/**
+ * 该像素中心是否真的被点云覆盖（不做邻域扩散）。
+ * 3x3 min 滤波只用于“取更准确的表面深度”，不能用来扩大覆盖范围 ——
+ * 否则点云深度会扩散到相邻的 Mesh 像素上，让建筑按背景/远处深度求 UV，
+ * 表现为视频投影整体错位、穿到建筑背面。
+ */
+bool hasSplatAt(vec2 uv) {
+  return texture2D(tSplatDepth, uv).x < 0.9999;
+}
+
 void main() {
   vec4 src = texture2D(tColor, vUv);
   vec3 col = src.rgb;
@@ -93,7 +103,9 @@ void main() {
     // 场景几何深度 与 点云表面深度 取近者：点云挡住的像素按点云表面贴合，
     // 否则投影会从模型“穿”到背后的地面/墙上
     float d = texture2D(tDepth, vUv).x;
-    if (uSplatOn > 0.5) d = min(d, splatDepth(vUv));
+    // 只有中心像素确有点云时才用点云深度（滤波值仅提升该点的深度精度），
+    // 避免邻域 min 把点云深度扩散到 Mesh 表面造成投影错位/穿模。
+    if (uSplatOn > 0.5 && hasSplatAt(vUv)) d = min(d, splatDepth(vUv));
 
     vec3 world;
     if (uDepthOn > 0.5) {
@@ -131,9 +143,8 @@ void main() {
         // 背向投影机的 Mesh 表面不接收投影：真实投影机只能照亮朝向它的面，
         // 这一项消掉"投影爬到建筑背面/屋檐内侧、看起来像穿模"的现象。
         // 只对 Mesh 生效 —— 3DGS 点云的屏幕导数法线是噪声，剔除会误伤其投影。
-        float spDepth = uSplatOn > 0.5 ? splatDepth(vUv) : 1.0;
-        // 深度代理只要不是背景（<0.9999），就说明该处有 3DGS 点，跳过 Mesh 剔除
-        bool isSplatPixel = uSplatOn > 0.5 && spDepth < 0.9999;
+        // 用中心像素判断是否点云覆盖，而非滤波后的扩散结果
+        bool isSplatPixel = uSplatOn > 0.5 && hasSplatAt(vUv);
         if (!isSplatPixel) {
           vec3 surfN = normalize(cross(dFdx(world), dFdy(world)));
           vec3 toProj = normalize(uProjPos - world);

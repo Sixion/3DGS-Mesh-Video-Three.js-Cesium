@@ -29,7 +29,10 @@ void main() {
 
 const FRAG = /* glsl */`
 void main() {
-  gl_FragColor = vec4(1.0);
+  // 把透视深度写进颜色通道（R 通道）。相比直接采样 DepthTexture，
+  // 颜色纹理在合成器里采样更可靠：DepthTexture 作为 sampler2D 读取时
+  // 在部分 WebGL2 组合下会返回 0，导致全屏按“最近点”求 UV → 投影错位/穿模。
+  gl_FragColor = vec4(gl_FragCoord.z, 0.0, 0.0, 1.0);
 }
 `;
 
@@ -53,8 +56,8 @@ export class SplatDepth {
       depthWrite: true,
       side: THREE.DoubleSide,
     });
-    // 只要深度，颜色通道不写（省一半带宽）
-    this.material.colorWrite = false;
+    // 深度写进颜色 R 通道，因此要保留 colorWrite
+    this.material.colorWrite = true;
 
     this.points = new THREE.Points(g, this.material);
     this.points.frustumCulled = false;
@@ -69,13 +72,13 @@ export class SplatDepth {
       depthBuffer: true,
       stencilBuffer: false,
       samples: 0,
+      type: THREE.HalfFloatType,
       minFilter: THREE.NearestFilter,
       magFilter: THREE.NearestFilter,
     });
-    this.depthTexture = new THREE.DepthTexture(2, 2);
-    this.depthTexture.format = THREE.DepthFormat;
-    this.depthTexture.type = THREE.UnsignedIntType;
-    this.rt.depthTexture = this.depthTexture;
+    this.rt.texture.colorSpace = THREE.NoColorSpace;
+    // 对外仍叫 depthTexture，保持接口不变；内部其实是存深度的颜色纹理。
+    this.depthTexture = this.rt.texture;
   }
 
   /**
@@ -103,9 +106,6 @@ export class SplatDepth {
     this.width = nw;
     this.height = nh;
     this.rt.setSize(nw, nh);
-    this.depthTexture.image.width = nw;
-    this.depthTexture.image.height = nh;
-    this.depthTexture.needsUpdate = true;
   }
 
   render(renderer, camera, mesh) {
@@ -119,12 +119,16 @@ export class SplatDepth {
       0.5 * this.height * Math.abs(camera.projectionMatrix.elements[5]);
 
     const prevTarget = renderer.getRenderTarget();
+    const prevClear = renderer.getClearColor(new THREE.Color());
+    const prevAlpha = renderer.getClearAlpha();
     camera.layers.set(0);
     renderer.setRenderTarget(this.rt);
-    renderer.setClearColor(0x000000, 0);
+    // 背景必须填深度 1.0（远），未被点覆盖的像素才不会误判成“最近点”
+    renderer.setClearColor(0xffffff, 1);
     renderer.clear(true, true, false);
     renderer.render(this.scene, camera);
     renderer.setRenderTarget(prevTarget);
+    renderer.setClearColor(prevClear, prevAlpha);
   }
 
   dispose() {
