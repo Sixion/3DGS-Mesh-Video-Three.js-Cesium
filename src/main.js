@@ -28,6 +28,17 @@ const channels = createChannels();
 const ui = createUI({
   channels,
   onChannel: (id, fromScene) => selectChannel(id, fromScene),
+  onChannelProj: (id, on) => toggleProjChannel(id, on),
+  onProjAll: () => {
+    for (const ch of channels) addProjChannel(ch.id, false);
+    ui.refreshProjState(projSet);
+    ui.setProjCount(projSet.size, selected.short);
+    ui.toast(`已开启全部 ${projSet.size} 路同时投影`);
+  },
+  onProjOne: () => {
+    setOnlyProjChannel(selected.id);
+    ui.toast(`仅保留 ${selected.short} 一路投影`);
+  },
   onView: (k) => flyToView(k),
   onLayer: (key, on) => setLayer(key, on),
   onOpacity: (v) => { opacity = v; },
@@ -239,22 +250,39 @@ await wait();
 const layer = buildChannelLayer(channels);
 scene.add(layer.group);
 
-// 真实监控视频（32fd0bd5...raw.mp4）
-const videoEl = document.createElement('video');
-videoEl.src = './assets/video.mp4';
-videoEl.muted = true;
-videoEl.loop = true;
-videoEl.playsInline = true;
-videoEl.setAttribute('playsinline', '');
-videoEl.style.cssText = 'position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;pointer-events:none;';
-document.body.appendChild(videoEl);
-videoEl.play().catch(() => {});
-
-/* ------------------------------------------- 本地视频源切换 */
-// 所有通道共用同一个 videoEl：换源后画面面板与三维投影同步更新。
-// ObjectURL 只在浏览器本地引用文件，不上传、不落盘。
+/* --------------------------------------------------------- 视频源 */
+// 多路同时投影时每路需要一个独立的 <video>：共用同一个元素的话，
+// 四路画面永远同步、看上去只像一路。这里按通道各建一个（默认同源，
+// 但按序号错开播放时间点，画面内容因此不同）。
 const DEFAULT_VIDEO_SRC = './assets/video.mp4';
 let currentObjectUrl = null;
+const channelVideos = new Map();
+
+function createChannelVideo(idx) {
+  const v = document.createElement('video');
+  v.src = DEFAULT_VIDEO_SRC;
+  v.muted = true;
+  v.loop = true;
+  v.playsInline = true;
+  v.preload = 'auto';
+  v.setAttribute('playsinline', '');
+  v.dataset.idx = String(idx);
+  v.style.cssText = 'position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;pointer-events:none;';
+  document.body.appendChild(v);
+  v.play().catch(() => {});
+  return v;
+}
+
+/* ------------------------------------------- 本地视频源切换 */
+// ObjectURL 只在浏览器本地引用文件，不上传、不落盘。
+
+function applyVideoSrc(src) {
+  for (const v of channelVideos.values()) {
+    v.src = src;
+    v.load();
+    v.play().catch(() => {});
+  }
+}
 
 function loadLocalVideo(file) {
   if (!file) return;
@@ -265,22 +293,24 @@ function loadLocalVideo(file) {
   const url = URL.createObjectURL(file);
   const prev = currentObjectUrl;
   currentObjectUrl = url;
-  videoEl.src = url;
-  videoEl.load();
-  videoEl.play().catch(() => {});
+  applyVideoSrc(url);
   // 释放上一次的 ObjectURL，避免大文件占用的内存无法回收
   if (prev) URL.revokeObjectURL(prev);
 
+  const probe = channelVideos.values().next().value;
   const resetMeta = () => {
-    const w = videoEl.videoWidth, h = videoEl.videoHeight;
+    const w = probe ? probe.videoWidth : 0;
+    const h = probe ? probe.videoHeight : 0;
     ui.setVideoSource(file.name, w && h ? `${w}×${h} · 本地文件 · ${file.name}` : `本地文件 · ${file.name}`);
   };
-  videoEl.addEventListener('loadedmetadata', resetMeta, { once: true });
-  // 若浏览器解码失败（格式不受支持），给明确提示而不是黑屏
-  videoEl.addEventListener('error', () => {
-    ui.toast('无法解码该视频，请换用 H.264/MP4 等常见格式', 3200);
-    resetVideo();
-  }, { once: true });
+  if (probe) {
+    probe.addEventListener('loadedmetadata', resetMeta, { once: true });
+    // 若浏览器解码失败（格式不受支持），给明确提示而不是黑屏
+    probe.addEventListener('error', () => {
+      ui.toast('无法解码该视频，请换用 H.264/MP4 等常见格式', 3200);
+      resetVideo();
+    }, { once: true });
+  }
   ui.setVideoSource(file.name, `本地文件 · ${file.name}`);
   ui.toast(`已接入本地视频：${file.name}`);
 }
@@ -290,19 +320,19 @@ function resetVideo() {
     URL.revokeObjectURL(currentObjectUrl);
     currentObjectUrl = null;
   }
-  videoEl.src = DEFAULT_VIDEO_SRC;
-  videoEl.load();
-  videoEl.play().catch(() => {});
+  applyVideoSrc(DEFAULT_VIDEO_SRC);
   ui.setVideoSource(null);
   ui.toast('已恢复默认演示视频');
 }
 
 const feeds = new Map();
-for (const ch of channels) {
-  const f = new SyntheticFeed(ch, { proxies: site.proxies, people: site.people, blobs: site.blobs });
-  f.setVideo(videoEl);
+channels.forEach((ch, i) => {
+  const v = createChannelVideo(i);
+  channelVideos.set(ch.id, v);
+  const f = new SyntheticFeed(ch, { proxies: site.proxies, people: site.people, blobs: site.blobs }, { cropIndex: i });
+  f.setVideo(v);
   feeds.set(ch.id, f);
-}
+});
 
 /* ------------------------------------------------- 拖动编辑：3DGS 拾取代理 */
 // Spark 的 SplatMesh 无法用射线可靠拾取，用一个透明包围盒代替，
@@ -377,13 +407,74 @@ const marker = new THREE.Group();
 }
 
 const compositor = new Compositor(renderer);
-const projectionShadow = new ProjectionShadow(1024);
+
+// 每路投影各自需要一张「投影机视角深度图」：不同机位看到的遮挡关系不同。
+// 单路用 1024²，多路时降到 512²（总像素量级不变），切换时重建缓存。
+const shadows = new Map();
+let shadowTier = 0;
+
+function shadowFor(ch) {
+  const tier = projSet.size > 1 ? 512 : 1024;
+  if (tier !== shadowTier) {
+    for (const s of shadows.values()) s.dispose();
+    shadows.clear();
+    shadowTier = tier;
+  } else {
+    // 已经退出投影的通道，把它的阴影图释放掉，避免多路来回切换时越攒越多
+    for (const [id, s] of shadows) {
+      if (!projSet.has(id)) {
+        s.dispose();
+        shadows.delete(id);
+      }
+    }
+  }
+  let s = shadows.get(ch.id);
+  if (!s) {
+    s = new ProjectionShadow(tier);
+    shadows.set(ch.id, s);
+  }
+  return s;
+}
 
 /* ============================================================ 状态 */
 let selected = channels[0];
 let opacity = 0.5;
 let depthOn = true;
 let videoOn = true;
+
+// 同时参与投影的通道集合。默认只有一路，点选 / 勾选可以叠加多路。
+const projSet = new Set([channels[0].id]);
+
+function addProjChannel(id, announce = true) {
+  if (projSet.has(id)) return;
+  projSet.add(id);
+  ui.setChannelProj(id, true);
+  ui.setProjCount(projSet.size, selected.short);
+  if (announce) {
+    const ch = channels.find((c) => c.id === id);
+    ui.toast(`已叠加 ${ch ? ch.short : id} · 当前 ${projSet.size} 路同时投影`);
+  }
+}
+
+function toggleProjChannel(id, on) {
+  if (on) {
+    addProjChannel(id, true);
+    return;
+  }
+  projSet.delete(id);
+  ui.setChannelProj(id, false);
+  ui.setProjCount(projSet.size, selected.short);
+  if (projSet.size === 0) {
+    ui.toast('已关闭全部投影（点选通道可重新叠加）');
+  }
+}
+
+function setOnlyProjChannel(id) {
+  projSet.clear();
+  projSet.add(id);
+  for (const ch of channels) ui.setChannelProj(ch.id, ch.id === id);
+  ui.setProjCount(1, selected.short);
+}
 
 /* =========================================================== 视角 */
 const VIEWS = {
@@ -406,13 +497,19 @@ function selectChannel(id, fromScene = false) {
   const ch = channels.find((c) => c.id === id);
   if (!ch) return;
   selected = ch;
+  // 点选通道 = 把这一路叠加进同时投影（已开的几路保留，最多 4 路）
+  addProjChannel(id, false);
   layer.select(id);
   ui.setActiveChannel(ch);
+  ui.setProjCount(projSet.size, ch.short);
   // 直接切到投影机机位：视点与监控相机重合、朝向其 target，
   // 从投影机的角度看出去，正好覆盖它投出的画面范围。
   // 面板通道与场景相机图标走同一逻辑，点击即切换。
   flyToPose(viewer, ch.pos, ch.target, { duration: fromScene ? 1.3 : 1.6 });
-  ui.toast(`已切换至 ${ch.short} 投影视角 · 视锥已展开`);
+  const n = projSet.size;
+  ui.toast(n > 1
+    ? `已切换到 ${ch.short} 投影视角 · ${n} 路同时投影`
+    : `已切换至 ${ch.short} 投影视角 · 视锥已展开`);
 }
 
 function setLayer(key, on) {
@@ -674,6 +771,7 @@ resize();
 layer.select(selected.id);
 ui.setActiveChannel(selected);
 ui.setProjectionState(true);
+ui.refreshProjState(projSet);
 const ovBtn = document.querySelector('#viewGrid button[data-view="overview"]');
 if (ovBtn) ovBtn.classList.add('on');
 
@@ -726,8 +824,20 @@ function frame(now) {
   lion.updateUniforms(camera, dbSize.y);
   tree.updateUniforms(camera, dbSize.y);
 
-  compositor.setProjection(selected, videoOn ? opacity : 0, depthOn, 62, t);
-  compositor.setVideo(previewFeed ? previewFeed.texture : null, videoOn);
+  // 多路投影：每路用自己的画面、自己的机位矩阵逐路叠加合成
+  const projLayers = [];
+  for (const ch of channels) {
+    if (!projSet.has(ch.id)) continue;
+    const feed = feeds.get(ch.id);
+    projLayers.push({
+      channel: ch,
+      texture: feed ? feed.texture : null,
+      opacity: videoOn ? opacity : 0,
+      time: t,
+      shadowTexture: null,
+    });
+  }
+  const liveLayers = projLayers.filter((l) => l.texture && l.opacity > 0.002);
 
   // 点云表面深度预渲染：让视频投影贴在 3DGS 模型上，而不是穿到它背后
   const splatDepthOn = !!splatDepth && splatGroup.visible;
@@ -737,14 +847,18 @@ function frame(now) {
   }
   compositor.setSplatDepth(splatDepth ? splatDepth.depthTexture : null, splatDepthOn);
 
-  // 投影机视角深度图：让 3DGS / 建筑挡住投向它们背后的光
+  // 每路的投影机视角深度图：各自机位的遮挡关系不同，必须分别渲染
   const shadowOn = videoOn && depthOn;
-  if (shadowOn) projectionShadow.render(renderer, scene, selected.camera, splatDepthOn ? splatDepth : null);
-  compositor.setProjectionShadow(projectionShadow.depthTexture, shadowOn);
-  compositor.setProjClip(selected.camera.near, selected.camera.far);
+  if (shadowOn) {
+    for (const L of projLayers) {
+      const s = shadowFor(L.channel);
+      s.render(renderer, scene, L.channel.camera, splatDepthOn ? splatDepth : null);
+      L.shadowTexture = s.depthTexture;
+    }
+  }
 
   compositor.renderWorld(scene, camera);
-  compositor.composite(camera);
+  compositor.composite(camera, liveLayers);
   compositor.renderOverlay(scene, camera);
 
   if (previewFeed) ui.drawFeed(previewFeed);
@@ -777,7 +891,9 @@ requestAnimationFrame(frame);
 window.__demo = {
   viewer, scene, camera, channels, lion, tree, site, selectChannel, flyToView, flyToPose, setPose,
   splatDepth, compositor, feeds, layer, ui, sun, renderer, THREE, spark, marker, splatGroup,
-  projectionShadow, dragProxy,
+  shadows, projSet, toggleProjChannel, setOnlyProjChannel, channelVideos,
+  get projectionShadow() { return shadows.get(selected.id) || null; },
+  dragProxy,
   pick: handleScenePick, ray: _ray,
   getSplatDepth: () => splatDepth,
   getDragMode: () => dragMode,

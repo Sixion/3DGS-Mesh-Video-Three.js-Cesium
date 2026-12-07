@@ -17,10 +17,17 @@ export function createUI(handlers) {
         <div class="chan-name">${ch.name}</div>
         <div class="chan-sub">${ch.sub}</div>
       </div>
+      <span class="chan-proj" role="switch" title="加入多路同时投影（可多选）"></span>
       <span class="chan-dot"></span>`;
     btn.addEventListener('click', () => handlers.onChannel(ch.id, false));
+    // 勾选是否参与「多路同时投影」，不打断点选/飞行
+    const proj = btn.querySelector('.chan-proj');
+    proj.addEventListener('click', (e) => {
+      e.stopPropagation();
+      handlers.onChannelProj(ch.id, !proj.classList.contains('on'));
+    });
     chanList.appendChild(btn);
-    items.set(ch.id, { btn, thumb: btn.querySelector('canvas') });
+    items.set(ch.id, { btn, thumb: btn.querySelector('canvas'), proj });
   }
 
   /* ---------------- 图层开关 ---------------- */
@@ -125,6 +132,27 @@ export function createUI(handlers) {
   }
 
   /* ---------------- 状态 ---------------- */
+  /* ---------------- 多路投影 ---------------- */
+  $('btnProjAll').addEventListener('click', () => handlers.onProjAll());
+  $('btnProjOne').addEventListener('click', () => handlers.onProjOne());
+
+  function setChannelProj(id, on) {
+    const it = items.get(id);
+    if (!it) return;
+    it.proj.classList.toggle('on', !!on);
+  }
+
+  function refreshProjState(set) {
+    for (const [id, it] of items) it.proj.classList.toggle('on', set.has(id));
+  }
+
+  /** 底部状态栏：同时投影多路时显示总路数 */
+  function setProjCount(n, short) {
+    const el = $('statLink');
+    if (!el) return;
+    el.textContent = n > 1 ? `${short} + 另 ${n - 1} 路` : `融合通道 ${short}`;
+  }
+
   function setActiveChannel(ch) {
     for (const [id, it] of items) it.btn.classList.toggle('on', id === ch.id);
     $('feedName').textContent = ch.name;
@@ -187,6 +215,7 @@ export function createUI(handlers) {
 
   return {
     setActiveChannel, setProjectionState, setVideoSource, drawFeed, drawThumb, toast,
+    setChannelProj, refreshProjState, setProjCount,
     setStats, setLoader, finishLoading, setReticle, feedWrap,
   };
 }

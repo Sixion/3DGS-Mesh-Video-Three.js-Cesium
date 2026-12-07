@@ -230,6 +230,21 @@ export class Compositor {
     this.depthTexture.type = THREE.UnsignedIntType;
     this.rt.depthTexture = this.depthTexture;
 
+    // 多路投影的接力缓冲：第 i 路读上一路的结果、写下一张，
+    // 两趟交替（ping-pong）避免同一张纹理既读又写。
+    this.acc = [0, 1].map(() => {
+      const rt = new THREE.WebGLRenderTarget(2, 2, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        type: THREE.HalfFloatType,
+        depthBuffer: false,
+        stencilBuffer: false,
+        samples: 0,
+      });
+      rt.texture.colorSpace = THREE.LinearSRGBColorSpace;
+      return rt;
+    });
+
     this.scene = new THREE.Scene();
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     this.material = new THREE.ShaderMaterial({
@@ -277,6 +292,7 @@ export class Compositor {
     this.depthTexture.image.width = nw;
     this.depthTexture.image.height = nh;
     this.depthTexture.needsUpdate = true;
+    for (const a of this.acc) a.setSize(nw, nh);
   }
 
   setVideo(texture, hasVideo) {
@@ -328,17 +344,60 @@ export class Compositor {
     r.render(scene, camera);
   }
 
-  composite(camera) {
+  /**
+   * 合成输出。
+   * @param camera 观察相机（用于反投影重建世界点）
+   * @param layers 参与投影的通道列表，每项：
+   *   { channel, texture, opacity, shadowTexture, time }
+   *   为空数组时只把三维层原样输出（相当于关闭视频投影）。
+   */
+  composite(camera, layers = []) {
     const u = this.material.uniforms;
+    const r = this.renderer;
     u.uInvProj.value.copy(camera.projectionMatrixInverse);
     u.uInvView.value.copy(camera.matrixWorld);
     u.uScreenTexel.value.set(1 / this.width, 1 / this.height);
 
-    const r = this.renderer;
-    r.setRenderTarget(null);
-    r.setClearColor(0x000000, 0);
-    r.clear(true, true, false);
-    r.render(this.scene, this.camera);
+    if (!layers.length) {
+      u.tColor.value = this.rt.texture;
+      u.uHasVideo.value = 0;
+      r.setRenderTarget(null);
+      r.setClearColor(0x000000, 0);
+      r.clear(true, true, false);
+      r.render(this.scene, this.camera);
+      return;
+    }
+
+    // 多路投影：每路一趟全屏合成，一路接一路叠上去。
+    // 世界颜色只读一次（第一路读世界 RT），之后读上一路的输出，
+    // 深度纹理始终是世界 RT 的深度（重建世界点用，不随路数变）。
+    let srcTex = this.rt.texture;
+    for (let i = 0; i < layers.length; i++) {
+      const L = layers[i];
+      const last = i === layers.length - 1;
+      const hasVideo = L.texture && L.opacity > 0.002;
+
+      u.tColor.value = srcTex;
+      u.uProjView.value.copy(L.channel.projView);
+      u.uProjPos.value.copy(L.channel.camera.position);
+      u.uProjNearFar.value.set(L.channel.camera.near, L.channel.camera.far);
+      u.uOpacity.value = L.opacity;
+      u.uTime.value = L.time ?? 0;
+      u.tVideo.value = L.texture || null;
+      u.uHasVideo.value = hasVideo ? 1 : 0;
+      u.tProjDepth.value = L.shadowTexture || null;
+      u.uShadowOn.value = L.shadowTexture ? 1 : 0;
+      if (L.shadowTexture && L.shadowTexture.image) {
+        u.uShadowTexel.value.set(1 / L.shadowTexture.image.width, 1 / L.shadowTexture.image.height);
+      }
+
+      const target = last ? null : this.acc[i % 2];
+      r.setRenderTarget(target);
+      r.setClearColor(0x000000, 0);
+      r.clear(true, true, false);
+      r.render(this.scene, this.camera);
+      if (!last) srcTex = target.texture;
+    }
   }
 
   renderOverlay(scene, camera) {

@@ -117,6 +117,10 @@
 
     <div class="chan-list" id="chanList"></div>
 
+    <div class="panel-actions multi-actions">
+      <button class="btn" id="btnProjAll" title="四路通道同时投影">全部投影</button>
+      <button class="btn" id="btnProjOne">仅当前</button>
+    </div>
     <div class="panel-actions">
       <button class="btn primary" id="btnFly">飞到该相机</button>
       <button class="btn" id="btnProj">投影中</button>
@@ -126,7 +130,7 @@
       <button class="btn" id="btnResetVideo" hidden>恢复默认</button>
     </div>
     <input type="file" id="fileVideo" accept="video/*" hidden>
-    <p class="note tight">相机图标可在场景中直接点选，面板与场景双向联动。</p>
+    <p class="note tight">通道右侧方框可勾选多路同时投影；相机图标可在场景中直接点选。</p>
   </aside>
 
   <footer class="hintbar">

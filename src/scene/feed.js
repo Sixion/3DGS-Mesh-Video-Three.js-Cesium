@@ -34,12 +34,23 @@ function shade(hex, mul) {
   return `#${c.getHexString()}`;
 }
 
+// 多路同时投影时，各路默认引用同一个视频文件。真实监控里每路机位看到的是
+// 不同画面，这里用「同一帧取不同窗口」来区分各路的取景，避免四路画面完全一样。
+// （静态服务器不支持 Range 时浏览器不可 seek，所以不能用跳转时间点来区分。）
+const VIDEO_CROPS = [
+  { x: 0.00, y: 0.00, w: 1.00, h: 1.00 }, // 全景
+  { x: 0.14, y: 0.06, w: 0.62, h: 0.62 }, // 右前近景
+  { x: 0.00, y: 0.20, w: 0.66, h: 0.66 }, // 左下近景
+  { x: 0.30, y: 0.28, w: 0.62, h: 0.62 }, // 右下细节
+];
+
 export class SyntheticFeed {
-  constructor(ch, world) {
+  constructor(ch, world, opts = {}) {
     this.ch = ch;
     this.world = world; // { proxies, people, lion, trees }
     this.w = 640;
     this.h = 360;
+    this.crop = VIDEO_CROPS[(opts.cropIndex || 0) % VIDEO_CROPS.length];
     this.canvas = cv(this.w, this.h);
     this.g = this.canvas.getContext('2d', { alpha: false });
     this.texture = new THREE.CanvasTexture(this.canvas);
@@ -103,12 +114,15 @@ export class SyntheticFeed {
 
     const v = this.video;
     if (v && v.readyState >= 2 && v.videoWidth) {
-      // 真实视频流：等比铺满（裁切），叠加轻度画质处理
-      const k = Math.max(W / v.videoWidth, H / v.videoHeight);
-      const dw = v.videoWidth * k, dh = v.videoHeight * k;
+      // 真实视频流：按本路取景窗口裁切后等比铺满
+      const s = this.crop;
+      const sx = s.x * v.videoWidth, sy = s.y * v.videoHeight;
+      const sw = s.w * v.videoWidth, sh = s.h * v.videoHeight;
+      const k = Math.max(W / sw, H / sh);
+      const dw = sw * k, dh = sh * k;
       g.fillStyle = '#05080a';
       g.fillRect(0, 0, W, H);
-      g.drawImage(v, (W - dw) / 2, (H - dh) / 2, dw, dh);
+      g.drawImage(v, sx, sy, sw, sh, (W - dw) / 2, (H - dh) / 2, dw, dh);
 
       const haze = g.createLinearGradient(0, 0, 0, H);
       haze.addColorStop(0, 'rgba(196,210,208,.10)');
