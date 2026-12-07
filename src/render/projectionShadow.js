@@ -19,15 +19,23 @@ export const SHADOW_LAYER = 2;
 // 只写深度到颜色 R 通道的替换材质。
 // 之前把深度存进 DepthTexture 再在合成器里用 texture2D 采样，在部分
 // WebGL2 组合下会读回 0/背景值，导致遮挡判定整片失效（投影穿到背面）。
-// 改用 HalfFloat 颜色纹理存 gl_FragCoord.z，采样稳定。
+// 改用颜色纹理存深度后，仍要解决精度问题：HalfFloat 存 [0,1] 非线性深度时，
+// 0.99 附近的量化步长约 5e-4，换算到 30m 处是 1m 以上的误差，
+// 足以把整面墙误判成「被遮挡」。因此这里存「线性距离 / far」，
+// 30m/100m=0.3 处在 HalfFloat 下精度约 2cm，遮挡判定才可靠。
 const DEPTH_ONLY_VERT = /* glsl */`
 void main() {
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }
 `;
 const DEPTH_ONLY_FRAG = /* glsl */`
+uniform float uNear;
+uniform float uFar;
 void main() {
-  gl_FragColor = vec4(gl_FragCoord.z, 0.0, 0.0, 1.0);
+  // gl_FragCoord.z 已是 [0,1] 窗口深度，直接用它做透视反解；
+  // 若再 *2-1 会把它当成 [-1,1] NDC，远近关系会整体反掉。
+  float lin = (uNear * uFar) / max(uFar - gl_FragCoord.z * (uFar - uNear), 1e-4);
+  gl_FragColor = vec4(lin / uFar, 0.0, 0.0, 1.0);
 }
 `;
 
@@ -46,6 +54,10 @@ export class ProjectionShadow {
     // 对外仍叫 depthTexture，接口不变；实际是存深度的颜色纹理。
     this.depthTexture = this.rt.texture;
     this.depthMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uNear: { value: 0.3 },
+        uFar: { value: 100 },
+      },
       vertexShader: DEPTH_ONLY_VERT,
       fragmentShader: DEPTH_ONLY_FRAG,
       side: THREE.FrontSide,
@@ -76,6 +88,9 @@ export class ProjectionShadow {
     renderer.clear(true, true, false);
     // 阴影图只需要“物体在投影机方向的最近深度”，不必再算一遍太阳阴影
     renderer.shadowMap.autoUpdate = false;
+    // 深度材质按投影机的 near/far 转成线性距离，保证量化精度
+    this.depthMaterial.uniforms.uNear.value = camera.near;
+    this.depthMaterial.uniforms.uFar.value = camera.far;
     // 所有 Mesh 统一换成“只输出深度”的材质（FrontSide：背对投影机的面不写深度，
     // 这样它们遮不住背后表面 → 背后表面会因 recvZ > bz 被判为阴影，正确）
     scene.overrideMaterial = this.depthMaterial;
@@ -87,7 +102,18 @@ export class ProjectionShadow {
       const u = splatDepth.material.uniforms.uPx;
       const saved = u.value;
       u.value = 0.5 * this.size * Math.abs(camera.projectionMatrix.elements[5]);
+      // 同一张贴图要存进阴影图，必须切换成「线性距离 / far」并与投影机 near/far 对齐，
+      // 否则点云像素与 Mesh 像素量纲不一致，遮挡判定会整体错乱。
+      const savedLin = splatDepth.material.uniforms.uLinMode.value;
+      const savedNear = splatDepth.material.uniforms.uNear.value;
+      const savedFar = splatDepth.material.uniforms.uFar.value;
+      splatDepth.material.uniforms.uLinMode.value = 1;
+      splatDepth.material.uniforms.uNear.value = camera.near;
+      splatDepth.material.uniforms.uFar.value = camera.far;
       renderer.render(splatDepth.scene, camera);   // autoClear=false，不清已有深度
+      splatDepth.material.uniforms.uLinMode.value = savedLin;
+      splatDepth.material.uniforms.uNear.value = savedNear;
+      splatDepth.material.uniforms.uFar.value = savedFar;
       u.value = saved;
     }
 

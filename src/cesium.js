@@ -88,7 +88,11 @@ export function syncCamera(viewer, camera) {
     const fovY = (2 * Math.atan(1 / p11) * 180) / Math.PI;
     camera.fov = fovY;
     camera.near = 0.35;
-    camera.far = 6000;
+    // 深度重建精度直接取决于 far：far=6000 时 24 位深度在 30m 处约 0.9m 误差，
+    // 反投影出的世界点会整体偏，投回投影机做遮挡比较时就系统性失准
+    // （表现为整面墙被判成“被遮挡”、投影消失或条纹）。
+    // 场景本身在百米量级，收紧到 800 即可，30m 处误差降到约 0.1m。
+    camera.far = 800;
     camera.aspect = camera.aspect || 16 / 9;
     camera.updateProjectionMatrix();
   } else {

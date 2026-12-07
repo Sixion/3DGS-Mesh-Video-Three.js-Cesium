@@ -34,6 +34,18 @@ uniform vec2 uSplatTexel;
 uniform float uShadowOn;
 uniform vec2 uShadowTexel;
 uniform vec2 uProjNearFar;
+uniform vec2 uScreenTexel;
+
+/**
+ * 由屏幕 uv + 深度重建世界点（与主流程同一套反投影公式）。
+ * 供法线差分用：不用 dFdx/dFdy —— 软件渲染下导数不可靠。
+ */
+vec3 rebuildWorldAt(vec2 uv, float dd) {
+  vec4 ndc = vec4(uv * 2.0 - 1.0, dd * 2.0 - 1.0, 1.0);
+  vec4 vp = uInvProj * ndc;
+  vp /= vp.w;
+  return (uInvView * vp).xyz;
+}
 
 /**
  * 投影方向的遮挡判定：把当前像素的世界点投回投影机深度图，
@@ -52,25 +64,35 @@ float projectorVisibility(vec4 clip) {
   if (uShadowOn < 0.5 || clip.w <= 0.05) return 1.0;
   vec3 pc = clip.xyz / clip.w;
   vec2 suv = pc.xy * 0.5 + 0.5;
-  if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) return 1.0;
+  // 落在投影机视锥外 = 投影机照不到这个表面，不应给投影。
+  // （边界处的柔和过渡由主流程的 edge 淡出负责，不会出现硬切。）
+  if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) return 0.0;
 
   float recvZ = projLinear(pc.z * 0.5 + 0.5);
   vec2 o = uShadowTexel;
 
-  float b0  = projLinear(texture2D(tProjDepth, suv).x);
-  float bx  = projLinear(texture2D(tProjDepth, suv + vec2(o.x, 0.0)).x);
-  float by  = projLinear(texture2D(tProjDepth, suv + vec2(0.0, o.y)).x);
-  float bxy = projLinear(texture2D(tProjDepth, suv + o).x);
+  // 阴影图存的是「线性距离 / far」（用线性归一化换取量化精度），
+  // 这里乘回 far 得到米。
+  float f_ = uProjNearFar.y;
+  float b0  = texture2D(tProjDepth, suv).x * f_;
+  float bx  = texture2D(tProjDepth, suv + vec2(o.x, 0.0)).x * f_;
+  float by  = texture2D(tProjDepth, suv + vec2(0.0, o.y)).x * f_;
+  float bxy = texture2D(tProjDepth, suv + o).x * f_;
 
-  // 斜率自适应 bias：
-  // 墙面相对投影机视线越接近掠射，阴影图深度在相邻纹素间的跳变越大。
-  // 固定 0.45m 容差盖不住这种跳变，2x2 PCF 会出现“部分采样判被挡、部分判可见”，
-  // 在墙面上留下规则斜条纹。bias 随深度梯度放大即可抹平，同时正面仍保持精度。
+  // 该方向在投影机深度图里仍是背景（没有任何表面写入）⇒ 投影机根本看不到
+  // 这个表面，说明它背对投影机。阴影图用 FrontSide 渲染，背面不写深度，
+  // 所以这个判据正好替代了 dFdx 背面剔除（后者在软件渲染下会算出 NaN）。
+  if (b0 >= f_ * 0.995) return 0.0;
+
+  // 斜率自适应 bias：掠射面上阴影图深度在相邻纹素间跳变大，固定容差会在
+  // 墙面留下规律斜条纹。深度图改为线性归一化存储后（精度约 2cm），
+  // grad 反映的是真实几何坡度，bias 可以收到很小，避免把楼阁南北墙之间
+  // 2~3m 的真实遮挡关系也判成「可见」（那会表现为背面被照亮）。
   float grad = max(
     max(abs(dFdx(b0)), abs(dFdy(b0))),
     max(abs(bx - b0), abs(by - b0))
   );
-  float bias = clamp(0.35 + grad * 1.8, 0.35, 1.6);
+  float bias = clamp(0.10 + grad * 0.5, 0.10, 0.45);
 
   float occ = 0.0;
   if (b0  + bias < recvZ) occ += 0.25;
@@ -157,15 +179,12 @@ void main() {
         // 这一项消掉"投影爬到建筑背面/屋檐内侧、看起来像穿模"的现象。
         // 只对 Mesh 生效 —— 3DGS 点云的屏幕导数法线是噪声，剔除会误伤其投影。
         // 用中心像素判断是否点云覆盖，而非滤波后的扩散结果
-        bool isSplatPixel = uSplatOn > 0.5 && hasSplatAt(vUv);
-        if (!isSplatPixel) {
-          vec3 surfN = normalize(cross(dFdx(world), dFdy(world)));
-          vec3 toProj = normalize(uProjPos - world);
-          vec3 toCam = normalize(cameraPosition - world);
-          // 当前像素能被相机看到 ⇒ 其真实法线朝向相机，用该符号修正导数叉乘的朝向
-          float facing = dot(surfN, toProj) * sign(dot(surfN, toCam) + 1e-6);
-          w *= smoothstep(0.05, 0.30, facing);
-        }
+        // 背向投影机的表面不接收投影，靠下面三层判定共同保证：
+        // 1) 投影机视锥外 → return 0（照不到）
+        // 2) 该方向在阴影图里是背景 → return 0（投影机看不到这个面）
+        // 3) 该方向有更近的表面 → 判为遮挡
+        // 不再用 dFdx / 相邻差分估算几何法线：软件渲染下 dFdx 恒为 0，
+        // 而相邻像素的几何差比深度量化误差还小，两种方式都会把整面墙误剔除。
 
         // 3DGS / Mesh 在投影机方向挡住的地方不接收投影（不会被“穿过去”照亮）
         w *= projectorVisibility(clip);
@@ -233,6 +252,7 @@ export class Compositor {
         uSplatTexel: { value: new THREE.Vector2(1 / 2, 1 / 2) },
         uShadowOn: { value: 0 },
         uShadowTexel: { value: new THREE.Vector2(1 / 1024, 1 / 1024) },
+        uScreenTexel: { value: new THREE.Vector2(1 / 1600, 1 / 900) },
         uProjNearFar: { value: new THREE.Vector2(0.3, 100) },
       },
       vertexShader: COMPOSITE_VERT,
@@ -312,6 +332,7 @@ export class Compositor {
     const u = this.material.uniforms;
     u.uInvProj.value.copy(camera.projectionMatrixInverse);
     u.uInvView.value.copy(camera.matrixWorld);
+    u.uScreenTexel.value.set(1 / this.width, 1 / this.height);
 
     const r = this.renderer;
     r.setRenderTarget(null);

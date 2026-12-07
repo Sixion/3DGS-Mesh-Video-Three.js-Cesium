@@ -28,11 +28,23 @@ void main() {
 `;
 
 const FRAG = /* glsl */`
+uniform float uLinMode;  // 0 = 直接输出 NDC 深度；1 = 输出「线性距离 / far」
+uniform float uNear;
+uniform float uFar;
 void main() {
-  // 把透视深度写进颜色通道（R 通道）。相比直接采样 DepthTexture，
+  // 把深度写进颜色通道（R 通道）。相比直接采样 DepthTexture，
   // 颜色纹理在合成器里采样更可靠：DepthTexture 作为 sampler2D 读取时
   // 在部分 WebGL2 组合下会返回 0，导致全屏按“最近点”求 UV → 投影错位/穿模。
-  gl_FragColor = vec4(gl_FragCoord.z, 0.0, 0.0, 1.0);
+  //
+  // 主合成（uLinMode=0）输出的是 [0,1] 窗口深度，与 tDepth 同量纲，可直接 min()。
+  // 写进投影机阴影图（uLinMode=1）时必须改存「线性距离 / far」：
+  // HalfFloat 在 0.99 附近的量化步长约 5e-4，换算到 30m 处是 1m 以上的深度误差，
+  // 固定/斜率 bias 都盖不住，会把整面墙系统性地判成「被遮挡」。
+  //
+  // 注意 gl_FragCoord.z 本身已是 [0,1]（窗口深度），直接代入透视反解即可；
+  // 再乘 2 减 1 会把它当成 [-1,1] 的 NDC，导致远近关系整体反掉。
+  float lin = (uNear * uFar) / max(uFar - gl_FragCoord.z * (uFar - uNear), 1e-4);
+  gl_FragColor = vec4(mix(gl_FragCoord.z, lin / uFar, uLinMode), 0.0, 0.0, 1.0);
 }
 `;
 
@@ -48,6 +60,9 @@ export class SplatDepth {
       uniforms: {
         uPx: { value: 600 },
         uSize: { value: 1.9 },
+        uLinMode: { value: 0 },
+        uNear: { value: 0.35 },
+        uFar: { value: 6000 },
       },
       vertexShader: VERT,
       fragmentShader: FRAG,
@@ -117,6 +132,10 @@ export class SplatDepth {
     }
     this.material.uniforms.uPx.value =
       0.5 * this.height * Math.abs(camera.projectionMatrix.elements[5]);
+    // 主合成用的深度贴图：与 tDepth 同量纲（NDC 深度）
+    this.material.uniforms.uLinMode.value = 0;
+    this.material.uniforms.uNear.value = camera.near;
+    this.material.uniforms.uFar.value = camera.far;
 
     const prevTarget = renderer.getRenderTarget();
     const prevClear = renderer.getClearColor(new THREE.Color());
