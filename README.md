@@ -19,8 +19,8 @@
 ## 1. 运行
 
 ```bash
-git clone https://github.com/Sixion/3DGS-Mesh-Video-Three.js.git
-cd 3DGS-Mesh-Video-Three.js
+git clone https://github.com/Sixion/3DGS-Mesh-Video-Three.js-Cesium.git
+cd 3DGS-Mesh-Video-Three.js-Cesium
 python -m http.server 8080     # Windows 也可双击 start.bat
 # 浏览器打开 http://127.0.0.1:8080/index.html
 ```
