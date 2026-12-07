@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { createViewer, syncCamera, flyToPose, setPose } from './cesium.js';
 import { ecefHeightAboveOrigin } from './geo.js';
 import { buildSite, updatePeople } from './scene/site.js';
+import { loadExternalMesh } from './scene/loadMesh.js';
 import { SplatField, makeLionSplats, makeTreeSplats } from './scene/splats.js';
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { createChannels, updateChannelMatrices, buildChannelLayer } from './scene/channels.js';
@@ -104,6 +105,36 @@ const site = buildSite();
 scene.add(site.root);
 // layer 2 = 参与「投影机方向遮挡」的物体（与图层显隐用的 0/1 互不影响）
 site.root.traverse((o) => { if (o.isMesh) o.layers.enable(SHADOW_LAYER); });
+
+/* ------------------------------------------- 外部 Mesh 模型（可选，共存） */
+// 换成自己的模型：把 .glb 放到 assets/mesh/ 下，改这里的 url 即可；
+// url 留空则只显示程序化建筑群。模型会自动按 targetHeight 归一化
+// （底部落地 + 水平居中），所以换模型不用手调 scale / position.y。
+// 注意：外部模型必须走 three 的 GLTFLoader（不能用 Cesium 的 Model），
+// 否则拿不到深度缓冲与投影机阴影图，投影会错位/穿模，详见 loadMesh.js。
+const EXTERNAL_MESH = {
+  url: './assets/mesh/demo.glb', // 换成自己的模型：放到 assets/mesh/ 下改这一行
+  targetHeight: 3.2,       // 归一化后的高度（米），<=0 保持原尺寸
+  position: [-4.0, 0, 2], // 落点（ENU：x 东、y 上、z 南）
+  rotationY: 0,            // 绕竖直轴转向（弧度）
+};
+let externalMesh = null;
+let extMeshOn = true;
+if (EXTERNAL_MESH.url) {
+  loadExternalMesh(EXTERNAL_MESH.url, EXTERNAL_MESH)
+    .then((m) => {
+      externalMesh = m.group;
+      externalMesh.visible = extMeshOn;
+      // 独立于 site.meshGroup：这样「Mesh 建筑群」与「外部模型」可以分开开关对比
+      scene.add(externalMesh);
+      console.info('[外部模型] 已加载，原始尺寸', m.size.toArray().map((v) => +v.toFixed(2)));
+      ui.toast('外部模型已加载');
+    })
+    .catch((err) => {
+      console.warn('[外部模型] 加载失败：', err.message);
+      ui.toast('外部模型加载失败，已保持程序化建筑');
+    });
+}
 
 /* ------------------------------------------------------- Spark 3DGS */
 // World Labs 的 3DGS 渲染库：EWA 投影 + 全局深度排序 + 每点椭球，
@@ -394,6 +425,8 @@ function setLayer(key, on) {
   if (key === 'frustum') layer.frustumGroup.visible = on;
   if (key === 'icon') layer.iconGroup.visible = on;
   if (key === 'people') site.peopleGroup.visible = on;
+  // 外部模型独立显隐：与「Mesh 建筑群」互不影响，方便两者对比
+  if (key === 'extmesh') { extMeshOn = on; if (externalMesh) externalMesh.visible = on; }
 }
 
 function projectToChannel(p, ch) {
@@ -742,7 +775,7 @@ ui.finishLoading();
 requestAnimationFrame(frame);
 
 window.__demo = {
-  viewer, scene, camera, channels, lion, tree, site, selectChannel, flyToView, flyToPose,
+  viewer, scene, camera, channels, lion, tree, site, selectChannel, flyToView, flyToPose, setPose,
   splatDepth, compositor, feeds, layer, ui, sun, renderer, THREE, spark, marker, splatGroup,
   projectionShadow, dragProxy,
   pick: handleScenePick, ray: _ray,

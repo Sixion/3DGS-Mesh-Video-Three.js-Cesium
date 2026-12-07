@@ -212,11 +212,51 @@ tools/convert_ply.mjs PLY → 紧凑二进制转换（含坐标转正、归一�
 
 - **真实 3DGS**：`tools/convert_ply.mjs` → `tools/convert_splat.mjs` 两条命令即可换模型，
   后者同时产出 Spark 用的 `.splat` 与投影遮挡用的 `depth.bin`。
-- **真实 Mesh**：`glTF` 用 `GLTFLoader` 加载后挂到 `site.meshGroup`，并把包围盒登记到 `proxies` 供监控画面使用。
+- **真实 Mesh**：见下节「4.1 换成外部 Mesh 模型」。
 - **真实视频流**：当前已是真实 MP4 接入（`assets/video.mp4`），也可用界面按钮临时换成任意本地视频。
   换成 RTSP 时把 `<video>` 源换成 WebRTC/HLS 播放器，`feed.setVideo(videoEl)` 与投影管线无需改动。
 - **卫星影像**：`createViewer()` 中 `baseLayer: false` 改为
   `baseLayer: new Cesium.ImageryLayer(new Cesium.UrlTemplateImageryProvider({...}))`。
+
+---
+
+## 4.1 换成外部 Mesh 模型
+
+> **不要用 Cesium 的 Model 加载器。** 视频投影依赖两样只有 three 管线里才有的东西：
+> ① three 的深度缓冲（按像素深度反投影出世界点，投回投影机算 UV）；
+> ② 投影机深度图（`SHADOW_LAYER` 单独渲染，判断光被哪个表面挡住）。
+> Cesium 的模型渲染在它自己的上下文里，两者都拿不到，投影会整体错位/穿模。
+
+### 接入步骤
+
+1. **放模型**：`.glb`（单文件最佳）或 `.gltf + .bin + 贴图` 整个目录，放到 `assets/mesh/`。
+2. **改一行配置**：`src/main.js` 里的 `EXTERNAL_MESH`：
+
+```js
+const EXTERNAL_MESH = {
+  url: './assets/mesh/你的模型.glb',
+  targetHeight: 12,        // 归一化后的高度（米），<=0 表示保持原尺寸
+  position: [-4.0, 0, 2],  // 落点（ENU：x 东、y 上、z 南）
+  rotationY: 0,            // 绕竖直轴转向（弧度）
+};
+```
+
+`loadExternalMesh()` 会自动完成：**按包围盒缩放到 targetHeight、底部落到 y=0、水平居中**，
+并把每个 Mesh 加入 `SHADOW_LAYER`、材质强制 `FrontSide + depthWrite`（保证投影遮挡判定成立）。
+所以**不用手调 scale / position.y**。
+
+3. **开关对比**：左侧「图层控制」里的「外部模型 / EXT」独立控制显隐，与「Mesh 建筑群」互不影响。
+
+### 注意事项
+
+- **Draco / KTX2 压缩**：需额外挂 `DRACOLoader` / `KTX2Loader` 及解码器；未挂时加载会直接报错并提示。
+- **透明材质**：模型里真正的玻璃/纱帘会被强制成不透明（`transparent` 关闭、`FrontSide`），
+  这是为了让投影机深度图能正确判定遮挡。需要保留透明的部件请告诉我，单独处理。
+- **相机与 far**：模型尺寸变化大时，`src/scene/channels.js` 的 `CHANNEL_DEFS`（4 路相机的
+  `pos/target/far`）与 `src/cesium.js` 主相机的 `far = 800` 需要相应调整。
+
+`assets/mesh/demo.glb` 是一个 7×3.2×0.5m 的占位影壁（由 `tools/make-demo-glb.mjs` 生成），
+仅用于验证管线，换成自己的模型后可直接删除。
 
 ---
 
