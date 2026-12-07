@@ -127,6 +127,22 @@ void main() {
 
         vec3 vid = texture2D(tVideo, uv).rgb;
         float w = clamp(uOpacity * edge * atten, 0.0, 1.0);
+
+        // 背向投影机的 Mesh 表面不接收投影：真实投影机只能照亮朝向它的面，
+        // 这一项消掉"投影爬到建筑背面/屋檐内侧、看起来像穿模"的现象。
+        // 只对 Mesh 生效 —— 3DGS 点云的屏幕导数法线是噪声，剔除会误伤其投影。
+        float spDepth = uSplatOn > 0.5 ? splatDepth(vUv) : 1.0;
+        // 深度代理只要不是背景（<0.9999），就说明该处有 3DGS 点，跳过 Mesh 剔除
+        bool isSplatPixel = uSplatOn > 0.5 && spDepth < 0.9999;
+        if (!isSplatPixel) {
+          vec3 surfN = normalize(cross(dFdx(world), dFdy(world)));
+          vec3 toProj = normalize(uProjPos - world);
+          vec3 toCam = normalize(cameraPosition - world);
+          // 当前像素能被相机看到 ⇒ 其真实法线朝向相机，用该符号修正导数叉乘的朝向
+          float facing = dot(surfN, toProj) * sign(dot(surfN, toCam) + 1e-6);
+          w *= smoothstep(0.05, 0.30, facing);
+        }
+
         // 3DGS / Mesh 在投影机方向挡住的地方不接收投影（不会被“穿过去”照亮）
         w *= projectorVisibility(clip);
         // 轻微的投影机刷新闪烁
