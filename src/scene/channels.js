@@ -55,6 +55,31 @@ export function updateChannelMatrices(channels) {
   }
 }
 
+/** 由通道当前位姿生成视锥线段顶点（相机被拖动后需重算） */
+function frustumLineVerts(ch) {
+  const { near, far, apex } = frustumCorners(ch);
+  const verts = [];
+  const pushSeg = (a, b) => verts.push(a.x, a.y, a.z, b.x, b.y, b.z);
+  for (let i = 0; i < 4; i++) {
+    pushSeg(apex, far[i]);
+    pushSeg(near[i], near[(i + 1) % 4]);
+    pushSeg(far[i], far[(i + 1) % 4]);
+    pushSeg(near[i], far[i]);
+  }
+  pushSeg(apex, far[0].clone().lerp(far[2], 0.5)); // 十字参考线
+  return { verts, far, apex };
+}
+
+function frustumVolumeVerts(ch) {
+  const { far, apex } = frustumCorners(ch);
+  const volVerts = [];
+  for (let i = 0; i < 4; i++) {
+    const a = far[i], b = far[(i + 1) % 4];
+    volVerts.push(apex.x, apex.y, apex.z, a.x, a.y, a.z, b.x, b.y, b.z);
+  }
+  return volVerts;
+}
+
 function frustumCorners(ch, near = 0.45, far = 26) {
   const cam = ch.camera;
   const fwd = new THREE.Vector3();
@@ -90,18 +115,7 @@ export function buildChannelLayer(channels) {
   const items = [];
 
   for (const ch of channels) {
-    const { near, far, apex } = frustumCorners(ch);
-    const verts = [];
-    const pushSeg = (a, b) => verts.push(a.x, a.y, a.z, b.x, b.y, b.z);
-    for (let i = 0; i < 4; i++) {
-      pushSeg(apex, far[i]);
-      pushSeg(near[i], near[(i + 1) % 4]);
-      pushSeg(far[i], far[(i + 1) % 4]);
-      pushSeg(near[i], far[i]);
-    }
-    // 十字参考线
-    pushSeg(apex, far[0].clone().lerp(far[2], 0.5));
-
+    const { verts } = frustumLineVerts(ch);
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
     const mat = new THREE.LineBasicMaterial({
@@ -113,13 +127,8 @@ export function buildChannelLayer(channels) {
     frustumGroup.add(lines);
 
     // 视锥体（仅选中时可见）
-    const volVerts = [];
-    for (let i = 0; i < 4; i++) {
-      const a = far[i], b = far[(i + 1) % 4];
-      volVerts.push(apex.x, apex.y, apex.z, a.x, a.y, a.z, b.x, b.y, b.z);
-    }
     const volGeo = new THREE.BufferGeometry();
-    volGeo.setAttribute('position', new THREE.Float32BufferAttribute(volVerts, 3));
+    volGeo.setAttribute('position', new THREE.Float32BufferAttribute(frustumVolumeVerts(ch), 3));
     volGeo.computeVertexNormals();
     const volMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(ch.color), transparent: true, opacity: 0.0,
@@ -159,7 +168,7 @@ export function buildChannelLayer(channels) {
     arm.rotation.y = Math.atan2(ch.target.x - ch.pos.x, ch.target.z - ch.pos.z);
     poleGroup.add(arm);
 
-    items.push({ ch, lines, vol, volMat, sprite, mat, near, far, apex });
+    items.push({ ch, lines, vol, volMat, sprite, mat, pole, arm });
   }
 
   for (const it of items) {
@@ -199,11 +208,42 @@ export function buildChannelLayer(channels) {
     }
   }
 
+  /**
+   * 平移一个通道（拖动编辑用）：保持朝向，pos 与 target 同移 delta。
+   * 同步更新相机位姿、视锥几何、图标、立杆与投影矩阵。
+   */
+  function moveChannel(id, delta) {
+    const it = items.find((x) => x.ch.id === id);
+    if (!it || !delta) return;
+    const { ch } = it;
+    ch.pos.add(delta);
+    ch.target.add(delta);
+    ch.camera.position.copy(ch.pos);
+    ch.camera.lookAt(ch.target);
+    ch.camera.updateMatrixWorld(true);
+    ch.projView.multiplyMatrices(ch.camera.projectionMatrix, ch.camera.matrixWorldInverse);
+
+    // 视锥线段与实体重算
+    it.lines.geometry.setAttribute('position',
+      new THREE.Float32BufferAttribute(frustumLineVerts(ch).verts, 3));
+    it.lines.geometry.attributes.position.needsUpdate = true;
+    const vv = frustumVolumeVerts(ch);
+    it.vol.geometry.setAttribute('position', new THREE.Float32BufferAttribute(vv, 3));
+    it.vol.geometry.attributes.position.needsUpdate = true;
+
+    // 图标与立杆
+    it.sprite.position.copy(ch.pos).add(new THREE.Vector3(0, 0.7, 0));
+    it.pole.position.x = ch.pos.x;
+    it.pole.position.z = ch.pos.z;
+    it.arm.position.copy(ch.pos).add(new THREE.Vector3(0, 0.06, 0));
+    it.arm.rotation.y = Math.atan2(ch.target.x - ch.pos.x, ch.target.z - ch.pos.z);
+  }
+
   select(selectedId);
 
   return {
     group, frustumGroup, iconGroup, poleGroup, items,
-    select, update,
+    select, update, moveChannel,
     get selected() { return selectedId; },
   };
 }

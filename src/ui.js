@@ -32,6 +32,7 @@ export function createUI(handlers) {
     'tg-icon': (v) => handlers.onLayer('icon', v),
     'tg-people': (v) => handlers.onLayer('people', v),
     'tg-tree': (v) => handlers.onLayer('tree', v),
+    'tg-drag': (v) => handlers.onDragMode(v),
     'tg-depth': (v) => handlers.onDepth(v),
   };
   for (const [id, fn] of Object.entries(toggles)) {

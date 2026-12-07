@@ -39,6 +39,7 @@ const ui = createUI({
   onProjection: (on) => { videoOn = on; },
   onLocalVideo: (file) => loadLocalVideo(file),
   onResetVideo: () => resetVideo(),
+  onDragMode: (on) => setDragMode(on),
   onFeedClick: (nx, ny) => handleFeedClick(nx, ny),
 });
 
@@ -181,7 +182,10 @@ let splatDepth = null;
 if (lion && lion.mesh) {
   const startDepthProxy = () => {
     SplatDepth.load('./assets/depth.bin')
-      .then((sd) => { sd.points.layers.enable(SHADOW_LAYER); splatDepth = sd; })
+      .then((sd) => {
+        sd.points.layers.enable(SHADOW_LAYER);
+        splatDepth = sd;
+      })
       .catch((err) => console.warn('3DGS 深度代理不可用：', err));
   };
   if (document.readyState === 'complete') setTimeout(startDepthProxy, 1200);
@@ -267,6 +271,51 @@ for (const ch of channels) {
   const f = new SyntheticFeed(ch, { proxies: site.proxies, people: site.people, blobs: site.blobs });
   f.setVideo(videoEl);
   feeds.set(ch.id, f);
+}
+
+/* ------------------------------------------------- 拖动编辑：3DGS 拾取代理 */
+// Spark 的 SplatMesh 无法用射线可靠拾取，用一个透明包围盒代替，
+// 位置/尺寸跟随 3DGS 与深度代理，只在拖动模式下参与拾取。
+const dragProxy = new THREE.Mesh(
+  new THREE.BoxGeometry(1, 1, 1),
+  new THREE.MeshBasicMaterial({ visible: false })
+);
+dragProxy.visible = false; // 不渲染，但射线仍可命中
+dragProxy.userData.dragTarget = 'splat';
+scene.add(dragProxy);
+
+function syncDragProxy() {
+  const m = lion.mesh || (lion.points);
+  if (!m) return;
+  // 用深度代理的点算包围盒（与模型同源），否则退回固定尺寸
+  let cx = 0, cy = 0, cz = 0, sx = 6, sy = 4, sz = 6;
+  if (splatDepth) {
+    const pos = splatDepth.points.geometry.attributes.position;
+    if (pos && pos.count) {
+      // 只按 stride 抽样遍历，避免每次开拖动都扫 64 万点
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      const step = Math.max(1, Math.floor(pos.count / 20000));
+      for (let i = 0; i < pos.count; i += step) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      if (minX <= maxX) {
+        cx = (minX + maxX) / 2; cy = (minY + maxY) / 2; cz = (minZ + maxZ) / 2;
+        sx = maxX - minX; sy = maxY - minY; sz = maxZ - minZ;
+      }
+    }
+  }
+  // 模型实际变换（缩放 0.82 + 位置偏移），local 包围盒要跟着变
+  dragProxy.scale.set(Math.max(sx, 1) * m.scale.x, Math.max(sy, 1) * m.scale.y, Math.max(sz, 1) * m.scale.z);
+  dragProxy.position.set(
+    m.position.x + cx * m.scale.x,
+    m.position.y + cy * m.scale.y,
+    m.position.z + cz * m.scale.z
+  );
+  dragProxy.rotation.copy(m.rotation);
 }
 
 /* ------------------------------------------------------------ 选中标记 */
@@ -395,6 +444,7 @@ function handleScenePick(clientX, clientY) {
     -((clientY - rect.top) / rect.height) * 2 + 1
   );
   _ray.setFromCamera(ndc, camera);
+  _ray.layers.enable(1); // 相机图标在 layer 1
 
   const iconHits = _ray.intersectObjects(layer.iconGroup.children, false);
   if (iconHits.length) {
@@ -452,11 +502,116 @@ function handleFeedClick(nx, ny) {
 }
 
 /* ---------------------------------------------------------- 事件绑定 */
+/* ============================================================ 拖动编辑 */
+let dragMode = false;
+let dragState = null; // { type:'splat'|'camera', id, planeY, startGround, startPos }
+const _dragPlane = new THREE.Plane();
+const _dragHit = new THREE.Vector3();
+
+function setDragMode(on) {
+  dragMode = on;
+  const ctrl = viewer.scene.screenSpaceCameraController;
+  ctrl.enableRotate = !on;
+  ctrl.enableTranslate = !on;
+  ctrl.enableZoom = !on;
+  ctrl.enableTilt = !on;
+  if (on) syncDragProxy();
+  ui.toast(on
+    ? '拖动编辑：拖动 3DGS 模型或相机图标可移动位置（再次点击关闭）'
+    : '已退出拖动编辑，恢复场景漫游', on ? 3600 : 2200);
+}
+
+/** 屏幕点 → 指定高度水平面上的世界点 */
+function groundAt(clientX, clientY, y) {
+  const rect = viewer.canvas.getBoundingClientRect();
+  const ndc = new THREE.Vector2(
+    ((clientX - rect.left) / rect.width) * 2 - 1,
+    -((clientY - rect.top) / rect.height) * 2 + 1
+  );
+  _ray.setFromCamera(ndc, camera);
+  _dragPlane.set(new THREE.Vector3(0, 1, 0), -y);
+  const hit = _ray.ray.intersectPlane(_dragPlane, _dragHit);
+  return hit ? hit.clone() : null;
+}
+
+function beginDrag(clientX, clientY) {
+  const rect = viewer.canvas.getBoundingClientRect();
+  const ndc = new THREE.Vector2(
+    ((clientX - rect.left) / rect.width) * 2 - 1,
+    -((clientY - rect.top) / rect.height) * 2 + 1
+  );
+  _ray.setFromCamera(ndc, camera);
+  // 图标在 layer 1，射线默认只测 layer 0，临时开启 layer 1 才能命中
+  _ray.layers.enable(1);
+
+  // 相机图标优先（图标在场景里是实体锚点）
+  const icons = _ray.intersectObjects(layer.iconGroup.children, false);
+  if (icons.length) {
+    const id = icons[0].object.userData.channelId;
+    const ch = channels.find((c) => c.id === id);
+    const g = groundAt(clientX, clientY, ch.pos.y);
+    if (g) {
+      dragState = { type: 'camera', id, planeY: ch.pos.y, startGround: g, startPos: ch.pos.clone() };
+      ui.toast(`拖动相机 ${ch.short} · 松开鼠标完成`);
+      return true;
+    }
+  }
+
+  // 3DGS 代理盒
+  dragProxy.visible = true;
+  dragProxy.updateMatrixWorld(true);
+  const hits = _ray.intersectObject(dragProxy, false);
+  dragProxy.visible = false;
+  if (hits.length) {
+    const y = lion.mesh ? lion.mesh.position.y : 0;
+    const g = groundAt(clientX, clientY, y);
+    if (g) {
+      const base = lion.mesh || lion.points;
+      dragState = { type: 'splat', planeY: y, startGround: g, startPos: base.position.clone() };
+      ui.toast('拖动 3DGS 模型 · 松开鼠标完成');
+      return true;
+    }
+  }
+  return false;
+}
+
+function moveDrag(clientX, clientY) {
+  if (!dragState) return;
+  const g = groundAt(clientX, clientY, dragState.planeY);
+  if (!g) return;
+  const delta = g.clone().sub(dragState.startGround);
+  delta.y = 0; // 只在水平面移动
+
+  if (dragState.type === 'splat') {
+    const base = lion.mesh || lion.points;
+    base.position.copy(dragState.startPos).add(delta);
+    // SplatMesh 的直接子节点也要跟着移动（Spark 的 mesh 本身就是根节点）
+    syncDragProxy();
+  } else {
+    layer.moveChannel(dragState.id, delta);
+  }
+}
+
 let downInfo = null;
+let dragged = false;
 viewer.canvas.addEventListener('pointerdown', (e) => {
+  if (dragMode && e.button === 0) {
+    if (beginDrag(e.clientX, e.clientY)) {
+      dragged = true;
+      return;
+    }
+  }
   downInfo = { x: e.clientX, y: e.clientY, t: performance.now(), button: e.button };
 });
+window.addEventListener('pointermove', (e) => {
+  if (dragState) moveDrag(e.clientX, e.clientY);
+});
 window.addEventListener('pointerup', (e) => {
+  if (dragState) {
+    dragState = null;
+    dragged = false;
+    return;
+  }
   const info = downInfo;
   downInfo = null;
   if (!info || info.button !== 0) return;
@@ -580,4 +735,13 @@ function frame(now) {
 ui.finishLoading();
 requestAnimationFrame(frame);
 
-window.__demo = { viewer, scene, camera, channels, lion, tree, site, selectChannel, flyToView, flyToPose, splatDepth,compositor, feeds, layer, ui, sun, renderer, THREE, spark, marker, splatGroup, projectionShadow, pick: handleScenePick, ray: _ray, getSplatDepth: () => splatDepth };
+window.__demo = {
+  viewer, scene, camera, channels, lion, tree, site, selectChannel, flyToView, flyToPose,
+  splatDepth, compositor, feeds, layer, ui, sun, renderer, THREE, spark, marker, splatGroup,
+  projectionShadow, dragProxy,
+  pick: handleScenePick, ray: _ray,
+  getSplatDepth: () => splatDepth,
+  getDragMode: () => dragMode,
+  moveChannel: (id, dx, dy, dz) => layer.moveChannel(id, new THREE.Vector3(dx, dy, dz)),
+  syncDragProxy,
+};
