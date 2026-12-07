@@ -48,7 +48,9 @@ export function createViewer(el) {
   scene.skyAtmosphere.brightnessShift = 0.02;
   scene.fog.enabled = true;
   scene.fog.density = 0.00019;
-  scene.screenSpaceCameraController.minimumZoomDistance = 2.5;
+  // 允许手动滚轮贴近到 0.5m：3DGS 近景机位本身在 1.8~2.1m，
+  // 若最小缩放距离设成 2.5 会把用户卡在模型外，无法凑近看清扫描件细节。
+  scene.screenSpaceCameraController.minimumZoomDistance = 0.5;
   scene.screenSpaceCameraController.maximumZoomDistance = 2600;
   // 关闭 Cesium 默认渲染循环，由主循环统一驱动
   viewer.useDefaultRenderLoop = false;
