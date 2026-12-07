@@ -40,31 +40,44 @@ uniform vec2 uProjNearFar;
  * 若该方向上已有更近的表面（点云 / 建筑），就只能接收更弱的投影光。
  * 2x2 PCF 软化边缘，避免遮挡边界出现锯齿。
  */
+/**
+ * 透视深度 [0,1] -> 投影机空间的线性距离（米）。
+ */
+float projLinear(float d) {
+  float n = uProjNearFar.x, f = uProjNearFar.y;
+  return (n * f) / max(f - d * (f - n), 1e-4);
+}
+
 float projectorVisibility(vec4 clip) {
   if (uShadowOn < 0.5 || clip.w <= 0.05) return 1.0;
   vec3 pc = clip.xyz / clip.w;
   vec2 suv = pc.xy * 0.5 + 0.5;
   if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) return 1.0;
-  float recv = pc.z * 0.5 + 0.5;
-  // 透视深度是非线性的，直接比 [0,1] 会让近处一点点偏差就被误判成“被挡住”。
-  // 换算成投影机空间的线性距离再比较，容差以米为单位更稳。
-  float n = uProjNearFar.x, f = uProjNearFar.y;
-  float recvZ = (n * f) / max(f - recv * (f - n), 1e-4);
-  float occ = 0.0;
+
+  float recvZ = projLinear(pc.z * 0.5 + 0.5);
   vec2 o = uShadowTexel;
-  vec4 taps = vec4(
-    texture2D(tProjDepth, suv).x,
-    texture2D(tProjDepth, suv + vec2(o.x, 0.0)).x,
-    texture2D(tProjDepth, suv + vec2(0.0, o.y)).x,
-    texture2D(tProjDepth, suv + o).x
+
+  float b0  = projLinear(texture2D(tProjDepth, suv).x);
+  float bx  = projLinear(texture2D(tProjDepth, suv + vec2(o.x, 0.0)).x);
+  float by  = projLinear(texture2D(tProjDepth, suv + vec2(0.0, o.y)).x);
+  float bxy = projLinear(texture2D(tProjDepth, suv + o).x);
+
+  // 斜率自适应 bias：
+  // 墙面相对投影机视线越接近掠射，阴影图深度在相邻纹素间的跳变越大。
+  // 固定 0.45m 容差盖不住这种跳变，2x2 PCF 会出现“部分采样判被挡、部分判可见”，
+  // 在墙面上留下规则斜条纹。bias 随深度梯度放大即可抹平，同时正面仍保持精度。
+  float grad = max(
+    max(abs(dFdx(b0)), abs(dFdy(b0))),
+    max(abs(bx - b0), abs(by - b0))
   );
-  for (int i = 0; i < 4; i++) {
-    float bz = (n * f) / max(f - taps[i] * (f - n), 1e-4);
-    // 0.45 m 容差：模型自身几厘米~几十厘米的体块厚度不算遮挡，
-    // 但墙面在模型后 5~10 m 就会被正常挡住
-    if (bz + 0.45 < recvZ) occ += 1.0;
-  }
-  return 1.0 - 0.25 * occ;
+  float bias = clamp(0.35 + grad * 1.8, 0.35, 1.6);
+
+  float occ = 0.0;
+  if (b0  + bias < recvZ) occ += 0.25;
+  if (bx  + bias < recvZ) occ += 0.25;
+  if (by  + bias < recvZ) occ += 0.25;
+  if (bxy + bias < recvZ) occ += 0.25;
+  return 1.0 - occ;
 }
 
 /**
