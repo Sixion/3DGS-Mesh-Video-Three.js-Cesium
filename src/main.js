@@ -551,7 +551,10 @@ function beginDrag(clientX, clientY) {
     const ch = channels.find((c) => c.id === id);
     const g = groundAt(clientX, clientY, ch.pos.y);
     if (g) {
-      dragState = { type: 'camera', id, planeY: ch.pos.y, startGround: g, startPos: ch.pos.clone() };
+      dragState = {
+        type: 'camera', id, planeY: ch.pos.y, startGround: g,
+        startPos: ch.pos.clone(), startTarget: ch.target.clone(),
+      };
       ui.toast(`拖动相机 ${ch.short} · 松开鼠标完成`);
       return true;
     }
@@ -588,7 +591,10 @@ function moveDrag(clientX, clientY) {
     // SplatMesh 的直接子节点也要跟着移动（Spark 的 mesh 本身就是根节点）
     syncDragProxy();
   } else {
-    layer.moveChannel(dragState.id, delta);
+    // 绝对定位：从按下时的位置/目标点 + 当前总位移，避免逐帧累加导致漂移
+    const newPos = dragState.startPos.clone().add(delta);
+    const newTarget = dragState.startTarget.clone().add(delta);
+    layer.setChannelPose(dragState.id, newPos, newTarget);
   }
 }
 
@@ -742,6 +748,12 @@ window.__demo = {
   pick: handleScenePick, ray: _ray,
   getSplatDepth: () => splatDepth,
   getDragMode: () => dragMode,
-  moveChannel: (id, dx, dy, dz) => layer.moveChannel(id, new THREE.Vector3(dx, dy, dz)),
+  setChannelPose: (id, x, y, z) => {
+    const ch = channels.find((c) => c.id === id);
+    if (!ch) return;
+    const np = new THREE.Vector3(x, y, z);
+    const nt = ch.target.clone().add(np.clone().sub(ch.pos));
+    layer.setChannelPose(id, np, nt);
+  },
   syncDragProxy,
 };

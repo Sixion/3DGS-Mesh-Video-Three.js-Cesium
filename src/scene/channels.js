@@ -209,15 +209,17 @@ export function buildChannelLayer(channels) {
   }
 
   /**
-   * 平移一个通道（拖动编辑用）：保持朝向，pos 与 target 同移 delta。
+   * 绝对定位一个通道（拖动编辑用）：直接设置 pos 与 target（保持朝向由调用方保证）。
+   * 必须是绝对设置而非累加 delta —— 拖动时每帧传入的是「相对按下点的总位移」，
+   * 若在这里累加会造成平方级漂移（相机乱飞）。
    * 同步更新相机位姿、视锥几何、图标、立杆与投影矩阵。
    */
-  function moveChannel(id, delta) {
+  function setChannelPose(id, newPos, newTarget) {
     const it = items.find((x) => x.ch.id === id);
-    if (!it || !delta) return;
+    if (!it || !newPos || !newTarget) return;
     const { ch } = it;
-    ch.pos.add(delta);
-    ch.target.add(delta);
+    ch.pos.copy(newPos);
+    ch.target.copy(newTarget);
     ch.camera.position.copy(ch.pos);
     ch.camera.lookAt(ch.target);
     ch.camera.updateMatrixWorld(true);
@@ -243,7 +245,7 @@ export function buildChannelLayer(channels) {
 
   return {
     group, frustumGroup, iconGroup, poleGroup, items,
-    select, update, moveChannel,
+    select, update, setChannelPose,
     get selected() { return selectedId; },
   };
 }
