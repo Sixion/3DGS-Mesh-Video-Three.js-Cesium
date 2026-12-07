@@ -1,0 +1,12 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.sh  text eol=lf
+
+# 二进制资产：禁止换行符转换与文本 diff，否则会损坏模型/视频
+*.splat binary
+*.ply   binary
+*.bin   binary
+*.mp4   binary
+*.png   binary
+*.jpg   binary
+*.wasm  binary

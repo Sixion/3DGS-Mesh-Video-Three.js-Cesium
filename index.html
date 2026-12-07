@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<title>平遥古城 · 市楼广场 | 3DGS × Mesh × 视频投影融合平台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23060e10'/%3E%3Cpath d='M6 25h20M9 25V13l7-5 7 5v12' stroke='%2357e3cd' stroke-width='1.6' fill='none'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="./vendor/cesium/Widgets/widgets.css" />
+<link rel="stylesheet" href="./styles/main.css" />
+<script src="./vendor/cesium/Cesium.js"></script>
+<script type="importmap">
+  { "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/", "@sparkjsdev/spark": "./vendor/spark/spark.module.js" } }
+</script>
+</head>
+<body>
+<div id="stage">
+  <!-- Cesium 地理底图 -->
+  <div id="cesium"></div>
+  <!-- three.js 叠加层：3DGS + Mesh + 视频投影 -->
+  <canvas id="overlay"></canvas>
+  <div class="scene-shade"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 32 32" fill="none">
+          <path d="M4 26h24M7 26V13l9-6 9 6v13" stroke="currentColor" stroke-width="1.4"/>
+          <path d="M12 26v-7h8v7" stroke="currentColor" stroke-width="1.4"/>
+          <circle cx="16" cy="15.4" r="1.5" fill="currentColor"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <h1>平遥古城 · 市楼广场</h1>
+        <p>3DGS × Mesh 融合场景 · 监控视频空间投影</p>
+      </div>
+    </div>
+    <div class="top-status">
+      <span class="live"><i></i>LIVE</span>
+      <span class="top-clock" id="clock">--:--:--</span>
+      <span class="top-sep"></span>
+      <span class="top-stat" id="fpsStat">-- FPS</span>
+    </div>
+  </header>
+
+  <aside class="panel panel-left">
+    <section class="grp">
+      <h2>图层控制</h2>
+      <div class="switch-list">
+        <label class="sw"><input type="checkbox" id="tg-mesh" checked><span class="sw-box"></span><span class="sw-txt">Mesh 建筑群</span><span class="sw-tag">LOD2</span></label>
+        <label class="sw"><input type="checkbox" id="tg-splats" checked><span class="sw-box"></span><span class="sw-txt">3DGS 实景重建</span><span class="sw-tag">GS</span></label>
+        <label class="sw"><input type="checkbox" id="tg-video" checked><span class="sw-box"></span><span class="sw-txt">视频投影</span><span class="sw-tag">PRJ</span></label>
+        <label class="sw"><input type="checkbox" id="tg-frustum" checked><span class="sw-box"></span><span class="sw-txt">相机视锥</span></label>
+        <label class="sw"><input type="checkbox" id="tg-icon" checked><span class="sw-box"></span><span class="sw-txt">相机标识</span></label>
+        <label class="sw"><input type="checkbox" id="tg-people" checked><span class="sw-box"></span><span class="sw-txt">行人</span></label>
+      </div>
+    </section>
+
+    <section class="grp">
+      <h2>视角</h2>
+      <div class="view-grid" id="viewGrid">
+        <button data-view="overview">全景</button>
+        <button data-view="tower">市楼</button>
+        <button data-view="gate">牌楼</button>
+        <button data-view="lion">3DGS</button>
+        <button data-view="top">俯瞰</button>
+        <button data-view="street">街景</button>
+      </div>
+    </section>
+
+    <section class="grp">
+      <h2>融合参数</h2>
+      <div class="slider-row">
+        <div class="slider-label"><span>视频投影强度</span><b id="valOpacity">50%</b></div>
+        <input type="range" id="rng-opacity" min="0" max="100" value="50">
+      </div>
+      <label class="sw"><input type="checkbox" id="tg-depth" checked><span class="sw-box"></span><span class="sw-txt">深度融合（深度遮挡）</span></label>
+      <p class="note">开启后按场景深度重建空间点，视频只投射到最前表面，遮挡关系正确；关闭则退化为屏幕空间叠加。</p>
+      <div class="slider-row">
+        <div class="slider-label"><span>高斯点云尺度</span><b id="valScale">1.0×</b></div>
+        <input type="range" id="rng-scale" min="60" max="180" value="100">
+      </div>
+    </section>
+
+    <section class="grp grp-tight">
+      <h2>联动状态</h2>
+      <ul class="link-list">
+        <li><i class="k"></i><span>场景视角 ↔ 视频画面保持同步播放</span></li>
+        <li><i class="k"></i><span>点击画面 → 定位对应空间点</span></li>
+        <li><i class="k"></i><span>点击场景表面 → 切换覆盖相机</span></li>
+      </ul>
+    </section>
+  </aside>
+
+  <aside class="panel panel-right">
+    <div class="panel-head">
+      <h2>监控视频接入</h2>
+      <span class="badge"><i></i>4 路在线</span>
+    </div>
+
+    <div class="feed-wrap">
+      <canvas id="feedCanvas" width="640" height="360"></canvas>
+      <div class="feed-corner tl"></div><div class="feed-corner tr"></div>
+      <div class="feed-corner bl"></div><div class="feed-corner br"></div>
+      <div class="feed-top">
+        <span class="rec"><i></i>REC</span>
+        <span id="feedName">CAM-01 广场全景</span>
+      </div>
+      <div class="feed-bottom">
+        <span id="feedMeta">1920×1080 · H.265 · 25fps</span>
+        <span id="feedHint">点击画面定位空间点</span>
+      </div>
+      <div class="reticle" id="reticle"><span></span></div>
+    </div>
+
+    <div class="chan-list" id="chanList"></div>
+
+    <div class="panel-actions">
+      <button class="btn primary" id="btnFly">飞到该相机</button>
+      <button class="btn" id="btnProj">投影中</button>
+    </div>
+    <p class="note tight">相机图标可在场景中直接点选，面板与场景双向联动。</p>
+  </aside>
+
+  <footer class="hintbar">
+    <div class="hints">
+      <span><kbd>左键拖拽</kbd>环视</span>
+      <span><kbd>滚轮</kbd>缩放</span>
+      <span><kbd>右键拖拽</kbd>倾斜</span>
+      <span><kbd>点击表面</kbd>联动相机</span>
+    </div>
+    <div class="stats">
+      <span id="statGauss">--</span>
+      <span class="dot"></span>
+      <span id="statView">--</span>
+      <span class="dot"></span>
+      <span id="statLink">融合通道 CAM-01</span>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast"></div>
+
+  <div class="loader" id="loader">
+    <div class="loader-inner">
+      <div class="loader-title">正在构建市楼广场</div>
+      <div class="loader-bar"><i id="loadBar"></i></div>
+      <div class="loader-step" id="loadStep">初始化地理场景…</div>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

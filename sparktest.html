@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Spark 3DGS 验证</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0f11;overflow:hidden}
+  canvas{display:block}
+  #hud{position:fixed;left:12px;top:12px;color:#9fe;font:12px/1.5 ui-monospace,monospace;
+       background:rgba(0,0,0,.55);padding:8px 10px;border-radius:6px;z-index:2}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.js",
+    "three/addons/": "./vendor/three/addons/",
+    "@sparkjsdev/spark": "./vendor/spark/spark.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="hud">loading…</div>
+<script type="module">
+import * as THREE from 'three';
+import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
+
+const hud = document.getElementById('hud');
+const W = innerWidth, H = innerHeight;
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H);
+renderer.setClearColor(0x11161a, 1);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, W / H, 0.1, 400);
+
+// 参考物：地面网格 + 一个已知尺寸的立方体（1m）
+const grid = new THREE.GridHelper(20, 20, 0x3d5a63, 0x22343a);
+grid.position.y = 0;
+scene.add(grid);
+const box = new THREE.Mesh(
+  new THREE.BoxGeometry(1, 1, 1),
+  new THREE.MeshBasicMaterial({ color: 0xff5a3c })
+);
+box.position.set(4.2, 0.5, 0);
+scene.add(box);
+scene.add(new THREE.AmbientLight(0xffffff, 1));
+
+const spark = new SparkRenderer({ renderer, depthWrite: false });
+scene.add(spark);
+
+const mesh = new SplatMesh({
+  url: './assets/model.splat',
+  onLoad: () => {
+    hud.textContent = `splats: ${mesh.numSplats}`;
+    window.__ready = { splats: mesh.numSplats };
+  },
+});
+scene.add(mesh);
+
+// 视角：从东南侧斜上方
+camera.position.set(5.2, 4.2, 8.4);
+camera.lookAt(0, 1.5, 0);
+
+renderer.setAnimationLoop(() => {
+  renderer.render(scene, camera);
+});
+
+window.__spark = { renderer, scene, camera, spark, mesh, THREE };
+</script>
+</body>
+</html>

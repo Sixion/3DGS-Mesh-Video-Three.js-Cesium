@@ -1,0 +1,157 @@
+# 平遥古城 · 市楼广场 —— 3DGS × Mesh × 监控视频投影融合演示
+
+> 已接入文件夹内的真实资产：`2c11a903.ply`（3DGS 实景重建）与 `32fd0bd5…raw.mp4`（监控视频）。
+
+基于 **Cesium + three.js** 的同一场景融合展示：程序化 Mesh 古建（市楼 / 牌楼 / 店铺 / 城墙）、
+3DGS（3D Gaussian Splatting）实景重建点云（石狮、古槐）落在同一地理场景中，
+并把**监控相机画面按深度反投影贴合到三维表面**，实现"场景 ↔ 视频"双向联动。
+
+> 全部资源本地化（`vendor/`），无外网依赖，双击 `start.bat` 即可运行。
+
+---
+
+## 1. 运行
+
+```bash
+# Windows：双击 start.bat，或
+python -m http.server 8080
+# 浏览器打开 http://127.0.0.1:8080/index.html
+```
+
+必须通过 HTTP 访问（Cesium 的 Worker/Assets 与 ES Module 都不支持 `file://`）。
+
+---
+
+## 1.1 真实资产接入
+
+### 3DGS：`2c11a903.ply` → `assets/model.splat`（Spark 渲染）
+
+原始文件是 INRIA 3DGS 训练输出（1,947,063 个高斯、59 个 float 属性、459 MB）。
+运行时用 **Spark**（`@sparkjsdev/spark` 2.4，World Labs 的 three.js 3DGS 渲染库）加载，
+它做 EWA 协方差投影 + 全局深度排序 + 每点椭球，比手写点精灵质量高一个档次。
+
+两步转换：
+
+```bash
+# 1) PLY → 紧凑二进制（采样 / SH-DC 转色 / 坐标转正 / 归一化）
+node tools/convert_ply.mjs 2c11a903.ply 1947063 3.4 "0,0,-1.5707963"
+# 2) 紧凑二进制 → 标准 .splat（32 B/点，Spark 直接吃）
+node tools/convert_splat.mjs assets/gauss.bin assets/model.splat
+```
+
+- **坐标**：三轴直方图判断原始“上”为 `-x`（地面点堆在 x 最大处），绕 Z 轴 -90° 转正后落地、按高度归一化到 3.4 m。
+- **四元数**：PLY 是 `(w,x,y,z)`，three / .splat 是 `(x,y,z,w)`；顺序错了会得到针状伪影。
+- **颜色**：SH DC → `0.5 + 0.28209·f_dc` 得照片值，再按 `pow(c,1.25)·0.75` 压高光——
+  3DGS 直出比 PBR 场景亮一档，不压就会整片“爆白”。
+- **不透明度**：`sigmoid(opacity) × 1.75`。这个扫描点密度偏低，原始 alpha 叠加后仍是半透明，
+  放大后表层几个 splat 就能累积到不透明，避免“透出背面”。
+- **清理 floaters**：3DGS 训练会留下尺度异常大的高斯（直径可达 1 m），在场景里表现为
+  半透明白色大圆盘。按尺度分位裁剪：`> 0.05 m` 丢弃（0.7%），`0.04~0.05 m` 压到 0.04 并降 alpha。
+
+> 若换成别的 3DGS 模型，改脚本参数重新生成 `model.splat`；场景内位置/朝向/缩放在
+> `src/main.js` 的 `mesh.position / rotation / scale` 与 `GS_BASE` 三处调整。
+
+#### 为什么换成 Spark
+
+手写渲染器（`src/scene/splats.js`，仍保留作回退）用点精灵画圆盘，为了不透明必须写深度，
+于是每个像素只剩最前的一个点，近景能看到“圆片鳞片”；改成半透明又会透出背面。
+Spark 走标准 3DGS 路径（半透明 alpha 累积 + EWA 椭圆），同一点云细节丰富得多。
+
+代价与对策：
+- Spark 默认半透明，稀疏点云会“透”，所以转换阶段把 alpha 提高 1.75 倍；
+- 需要 `three/addons/postprocessing/Pass.js`（已随 vendor 提供）；
+- 193 万点排序是 CPU worker 的活，`minSortIntervalMs` 限到 120 ms；低配机器可把采样点数降到 60~80 万。
+
+### ### 视频：`32fd0bd5…raw.mp4` → `assets/video.mp4`
+
+- 1280×720、8.5 s 循环；用 `<video muted loop playsinline>` 解码（Chrome 允许静音自动播放）。
+- 每路通道把视频帧 `drawImage` 到 640×360 的画布，叠加时间码 / REC / PTZ 等 OSD，
+  生成 `CanvasTexture` 供「视频面板」与「三维投影」共用同一份画面。
+- 投影仍走深度反投影管线：视频随表面起伏贴合，随视角变化透视正确。
+- 换成真实 RTSP 流时，把 `<video>` 换成 WebRTC/HLS 播放器即可，`feed.setVideo(videoEl)` 接口不变。
+
+---
+
+## 2. 技术架构
+
+```
+Cesium Viewer（地理底图 / 相机 / 交互）      ← 地理坐标真值
+        │  每帧读取 positionWC / directionWC / upWC / 投影矩阵
+        ▼
+three.js 叠加层（透明 canvas，与 Cesium 逐像素对齐）
+        ├─ Mesh 建筑群（程序化，阴影 / PBR / 程序纹理）
+        ├─ 3DGS 点云（Spark：EWA 投影 + 深度排序 + alpha 累积）
+        ├─ 监控通道（视锥线框 / 图标 / 相机位姿）
+        ▼
+离屏 RT（HalfFloat 色彩 + DepthTexture）
+        ▼
+深度融合合成：用深度重建世界坐标 → 反投影到通道相机 → 叠加视频
+        ▼
+叠加层（视锥 / 图标 / 定位标记）→ 屏幕
+```
+
+### 关键点
+
+| 需求 | 实现 |
+| --- | --- |
+| 与 Cesium 像素级对齐 | 从 `camera.frustum.projectionMatrix` 反解竖直 FOV，重建 three 相机投影（近远平面可控），位置/朝向/up 全部来自 Cesium |
+| 3DGS 与 Mesh 融合 | Spark 每帧按视空间深度做全局排序，`depthTest+depthWrite` 与 Mesh 共用同一深度缓冲；点云照样写入离屏 RT 的深度纹理，视频投影因此能贴到点云表面 |
+| 视频投影贴合 | 屏幕像素由深度纹理重建世界点 → `P·V`（相机通道）得到画面 UV → 采样视频；因此画面随视角正确透视、随表面起伏弯折 |
+| 深度融合 / 遮挡 | 只取最前表面深度，前景物体自然挡住后方投影；关闭"深度遮挡"后退化为固定距离的屏幕空间叠加（对比演示） |
+| 投影光照 | 合成时按表面反照率调制：石面纹理、阴影仍可见，画面像"投影光"落在表面 |
+| 视锥定位 | 由相机位姿 + FOV 生成线框与半透明体，选中通道高亮并脉冲 |
+| 双向联动 | 场景点→可见通道（视锥内 + 遮挡测试 + 光轴角度打分）；画面点→射线求交定位空间点 |
+
+### 目录
+
+```
+index.html            界面结构 / importmap
+styles/main.css       深色玻璃拟态 UI
+src/
+  main.js             编排：渲染循环、交互、联动
+  cesium.js           Cesium 场景与相机同步、飞行
+  geo.js              ECEF ↔ ENU(three) 坐标
+  textures.js         程序化贴图（石板 / 青砖 / 木格栅 / 瓦垄 / 匾额 / 图标）
+  ui.js               面板、通道列表、缩略图、时钟
+  scene/site.js       市楼 / 牌楼 / 店铺 / 城墙 / 树 / 行人（并产出监控画面用的代理体积）
+  scene/splats.js     3DGS 渲染器 + SDF 采样生成石狮/古树点云
+  scene/channels.js   4 路监控通道、视锥、图标
+  scene/feed.js       按通道位姿实时绘制"监控画面"（与三维场景共用几何，投影后自然对齐）
+  render/composite.js RT + 深度重建 + 视频融合合成
+assets/               gauss.bin（1.4M 高斯，44.8MB）/ gauss.json / video.mp4
+tools/convert_ply.mjs PLY → 紧凑二进制转换（含坐标转正、归一化、量化）
+```
+
+---
+
+## 3. 交互
+
+- **场景漫游**：左键拖拽环视、滚轮缩放、右键拖拽倾斜（Cesium 相机）；左侧 6 个视角预设一键飞行。
+- **模型显隐**：Mesh 建筑群 / 3DGS 重建 / 视频投影 / 相机视锥 / 相机标识 / 行人。
+- **监控通道**：右侧点选通道 → 场景飞到该相机位姿并展开视锥；点击画面里任意像素 → 射线求交定位空间点并放置标记。
+- **场景反查**：点击场景中的建筑表面 → 自动切换为覆盖该表面的相机，视频面板同步切换并在画面上标出对应像素；点击场景中的相机图标 → 面板切到该路画面。
+- **融合参数**：投影强度、深度融合开关、高斯点云尺度。
+
+---
+
+## 4. 替换为真实数据
+
+- **真实 3DGS**：`tools/convert_ply.mjs` 已内置完整流水线（解析 PLY → 采样 → SH DC 颜色 → 量化 → 落地归一化），
+  改参数即可换模型；`SplatField.fromBinary()` 负责运行时加载。
+- **真实 Mesh**：`glTF` 用 `GLTFLoader` 加载后挂到 `site.meshGroup`，并把包围盒登记到 `proxies` 供监控画面使用。
+- **真实视频流**：当前已是真实 MP4 接入（`assets/video.mp4`）。换成 RTSP 时把 `<video>` 源换成
+  WebRTC/HLS 播放器，`feed.setVideo(videoEl)` 与投影管线无需改动。
+- **卫星影像**：`createViewer()` 中 `baseLayer: false` 改为
+  `baseLayer: new Cesium.ImageryLayer(new Cesium.UrlTemplateImageryProvider({...}))`。
+
+---
+
+## 5. 已知限制
+
+- 叠加层整体绘制在 Cesium canvas 之上，因此当相机降到地平线以下或建筑被地形遮挡时，
+  三维对象不会与 Cesium 地形做深度合成（本场景为平坦场地，已对相机高度做约束）。
+- 4 路通道共用同一路视频源（单路接入演示）；若视频源不可用，`SyntheticFeed` 会自动回退到
+  "按相机位姿实时绘制"的模拟画面，投影管线保持不变。
+- 视频为可见光街景，与古城场景无空间对应关系，投影后是"按几何贴合"的效果演示，而非真实配准。
+- 3DGS 原始模型尺度仅 0.3~0.5 单位（街道扫描），放大到 3.4 m 展示，近距离细节最佳；
+  远距离观看点会退化为亚像素，属正常点云 LOD 现象。

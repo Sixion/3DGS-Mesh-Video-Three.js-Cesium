@@ -1,0 +1,140 @@
+/**
+ * Cesium 场景：地理底图 + 相机（作为 three.js 叠加层的“地理相机”）
+ */
+import * as THREE from 'three';
+import { threeToEcef, threeDirToEcef, ecefToThree, ecefDirToThree } from './geo.js';
+
+const Cesium = window.Cesium;
+
+export const PALETTE = {
+  ground: '#6f7c69',
+  haze: '#93a08f',
+  sky: '#0a1218',
+};
+
+export function createViewer(el) {
+  const credit = document.createElement('div');
+  credit.style.display = 'none';
+  document.body.appendChild(credit);
+
+  const viewer = new Cesium.Viewer(el, {
+    baseLayer: false,
+    terrainProvider: new Cesium.EllipsoidTerrainProvider(),
+    animation: false,
+    timeline: false,
+    baseLayerPicker: false,
+    geocoder: false,
+    homeButton: false,
+    navigationHelpButton: false,
+    sceneModePicker: false,
+    fullscreenButton: false,
+    infoBox: false,
+    selectionIndicator: false,
+    vrButton: false,
+    creditContainer: credit,
+    contextOptions: {
+      webgl: { alpha: false, antialias: true, powerPreference: 'high-performance' },
+    },
+  });
+
+  const scene = viewer.scene;
+  // 固定一个午后时间，避免按真实时间回放导致天空全黑
+  viewer.clock.currentTime = Cesium.JulianDate.fromIso8601('2026-06-21T16:20:00+08:00');
+  viewer.clock.shouldAnimate = false;
+  scene.backgroundColor = Cesium.Color.fromCssColorString(PALETTE.sky);
+  scene.globe.baseColor = Cesium.Color.fromCssColorString(PALETTE.ground);
+  scene.globe.showGroundAtmosphere = true;
+  scene.skyAtmosphere.show = true;
+  scene.skyAtmosphere.brightnessShift = 0.02;
+  scene.fog.enabled = true;
+  scene.fog.density = 0.00019;
+  scene.screenSpaceCameraController.minimumZoomDistance = 2.5;
+  scene.screenSpaceCameraController.maximumZoomDistance = 2600;
+  // 关闭 Cesium 默认渲染循环，由主循环统一驱动
+  viewer.useDefaultRenderLoop = false;
+
+  const ctrl = scene.screenSpaceCameraController;
+  ctrl.enableCollisionDetection = true;
+  ctrl.inertiaSpin = 0.86;
+  ctrl.inertiaTranslate = 0.86;
+  ctrl.inertiaZoom = 0.72;
+
+  return viewer;
+}
+
+const _v3 = new THREE.Vector3();
+const _dir = new THREE.Vector3();
+const _up = new THREE.Vector3();
+const _target = new THREE.Vector3();
+
+/** 把 Cesium 相机状态同步到 three.js 相机（含投影矩阵，保证像素级对齐） */
+export function syncCamera(viewer, camera) {
+  const c = viewer.camera;
+  ecefToThree(c.positionWC, _v3);
+  ecefDirToThree(c.directionWC, _dir);
+  ecefDirToThree(c.upWC, _up);
+
+  camera.position.copy(_v3);
+  camera.up.copy(_up);
+  _target.copy(_v3).add(_dir);
+  camera.lookAt(_target);
+  // 用 Cesium 投影矩阵的竖直 FOV 重建 three 相机投影：
+  // 屏幕映射与 Cesium 完全一致，但深度范围可控（避免 Cesium 的超大 far 破坏深度精度）
+  const pm = c.frustum.projectionMatrix;
+  if (pm) {
+    const p11 = Math.abs(pm[5]);
+    const fovY = (2 * Math.atan(1 / p11) * 180) / Math.PI;
+    camera.fov = fovY;
+    camera.near = 0.35;
+    camera.far = 6000;
+    camera.aspect = camera.aspect || 16 / 9;
+    camera.updateProjectionMatrix();
+  } else {
+    camera.near = Math.max(0.05, c.frustum.near);
+    camera.far = c.frustum.far;
+    camera.updateProjectionMatrix();
+  }
+  camera.updateMatrixWorld(true);
+}
+
+/** 飞行到一个空间位姿（three 坐标） */
+export function flyToPose(viewer, pos, target, opts = {}) {
+  const dest = threeToEcef(pos);
+  const dir = new THREE.Vector3().subVectors(target, pos).normalize();
+  const direction = threeDirToEcef(dir, new Cesium.Cartesian3());
+  const up = threeDirToEcef(new THREE.Vector3(0, 1, 0), new Cesium.Cartesian3());
+  viewer.camera.flyTo({
+    destination: dest,
+    orientation: { direction, up },
+    duration: opts.duration ?? 1.5,
+    easingFunction: Cesium.EasingFunction.QUADRATIC_IN_OUT,
+  });
+}
+
+/** 飞到某点外侧俯视 */
+export function flyToFocus(viewer, point, opts = {}) {
+  const dist = opts.distance ?? 24;
+  const height = opts.height ?? 12;
+  const ang = opts.angle ?? Math.PI * 0.28;
+  const pos = new THREE.Vector3(
+    point.x + Math.cos(ang) * dist,
+    Math.max(5, point.y + height),
+    point.z + Math.sin(ang) * dist
+  );
+  flyToPose(viewer, pos, point, { duration: opts.duration ?? 1.5 });
+}
+
+/** 立即设置（无动画） */
+export function setPose(viewer, pos, target) {
+  const dest = threeToEcef(pos);
+  const dir = new THREE.Vector3().subVectors(target, pos).normalize();
+  viewer.camera.setView({
+    destination: dest,
+    orientation: {
+      direction: threeDirToEcef(dir, new Cesium.Cartesian3()),
+      up: threeDirToEcef(new THREE.Vector3(0, 1, 0), new Cesium.Cartesian3()),
+    },
+  });
+}
+
+export { Cesium };

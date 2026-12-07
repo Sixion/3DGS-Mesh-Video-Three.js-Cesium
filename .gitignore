@@ -1,0 +1,15 @@
+# 依赖
+node_modules/
+
+# 大型原始数据（439MB，超出 GitHub 单文件限制；按 README 用脚本本地生成）
+*.ply
+
+# 中间产物（可由 tools/convert_ply.mjs 从 PLY 重新生成；Spark 走 model.splat）
+assets/gauss.bin
+
+# 本地缓存 / 调试截图
+.workbuddy/
+shots/
+*.log
+.DS_Store
+Thumbs.db

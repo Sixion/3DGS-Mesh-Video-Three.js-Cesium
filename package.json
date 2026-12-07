@@ -1,0 +1,19 @@
+{
+  "dependencies": {
+    "@sparkjsdev/spark": "^2.4.0",
+    "cesium": "^1.148.1",
+    "three": "^0.180.0"
+  },
+  "devDependencies": {
+    "pngjs": "^7.0.0",
+    "puppeteer-core": "^26.0.0"
+  },
+  "name": "pingyao-3dgs-video-fusion",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cesium + three.js 3DGS/Mesh 融合与监控视频深度投影演示",
+  "scripts": {
+    "start": "python -m http.server 8080",
+    "shot": "node tools/probe.mjs shots/out.png 1600 900"
+  }
+}
