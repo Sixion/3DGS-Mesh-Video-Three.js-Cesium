@@ -16,6 +16,21 @@ import * as THREE from 'three';
 
 export const SHADOW_LAYER = 2;
 
+// 只写深度到颜色 R 通道的替换材质。
+// 之前把深度存进 DepthTexture 再在合成器里用 texture2D 采样，在部分
+// WebGL2 组合下会读回 0/背景值，导致遮挡判定整片失效（投影穿到背面）。
+// 改用 HalfFloat 颜色纹理存 gl_FragCoord.z，采样稳定。
+const DEPTH_ONLY_VERT = /* glsl */`
+void main() {
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+const DEPTH_ONLY_FRAG = /* glsl */`
+void main() {
+  gl_FragColor = vec4(gl_FragCoord.z, 0.0, 0.0, 1.0);
+}
+`;
+
 export class ProjectionShadow {
   constructor(size = 1024) {
     this.size = size;
@@ -23,13 +38,18 @@ export class ProjectionShadow {
       depthBuffer: true,
       stencilBuffer: false,
       samples: 0,
+      type: THREE.HalfFloatType,
       minFilter: THREE.NearestFilter,
       magFilter: THREE.NearestFilter,
     });
-    this.depthTexture = new THREE.DepthTexture(size, size);
-    this.depthTexture.format = THREE.DepthFormat;
-    this.depthTexture.type = THREE.UnsignedIntType;
-    this.rt.depthTexture = this.depthTexture;
+    this.rt.texture.colorSpace = THREE.NoColorSpace;
+    // 对外仍叫 depthTexture，接口不变；实际是存深度的颜色纹理。
+    this.depthTexture = this.rt.texture;
+    this.depthMaterial = new THREE.ShaderMaterial({
+      vertexShader: DEPTH_ONLY_VERT,
+      fragmentShader: DEPTH_ONLY_FRAG,
+      side: THREE.FrontSide,
+    });
   }
 
   /**
@@ -40,14 +60,27 @@ export class ProjectionShadow {
   render(renderer, scene, camera, splatDepth) {
     const prevTarget = renderer.getRenderTarget();
     const prevShadowAuto = renderer.shadowMap.autoUpdate;
+    const prevClear = renderer.getClearColor(new THREE.Color());
+    const prevAlpha = renderer.getClearAlpha();
+    const prevOverride = scene.overrideMaterial;
+
+    // 必须关掉 autoClear：上一帧 renderOverlay 会把 autoClear 恢复成 true，
+    // 若不处理，下面渲染点云那次 render 会自动清屏，把 Mesh 阴影深度全部抹掉。
+    const prevAutoClear = renderer.autoClear;
+    renderer.autoClear = false;
 
     camera.layers.set(SHADOW_LAYER);
     renderer.setRenderTarget(this.rt);
-    renderer.setClearColor(0x000000, 0);
+    // 背景填深度 1.0（最远），未覆盖方向不会被误判为“很近的遮挡物”
+    renderer.setClearColor(0xffffff, 1);
     renderer.clear(true, true, false);
     // 阴影图只需要“物体在投影机方向的最近深度”，不必再算一遍太阳阴影
     renderer.shadowMap.autoUpdate = false;
+    // 所有 Mesh 统一换成“只输出深度”的材质（FrontSide：背对投影机的面不写深度，
+    // 这样它们遮不住背后表面 → 背后表面会因 recvZ > bz 被判为阴影，正确）
+    scene.overrideMaterial = this.depthMaterial;
     renderer.render(scene, camera);
+    scene.overrideMaterial = prevOverride;
 
     // 3DGS 用代理点参与遮挡：点精灵尺寸按投影机的投影矩阵换算
     if (splatDepth) {
@@ -60,6 +93,8 @@ export class ProjectionShadow {
 
     renderer.shadowMap.autoUpdate = prevShadowAuto;
     renderer.setRenderTarget(prevTarget);
+    renderer.setClearColor(prevClear, prevAlpha);
+    renderer.autoClear = prevAutoClear;
     camera.layers.set(0);
   }
 
