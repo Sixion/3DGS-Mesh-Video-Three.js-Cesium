@@ -73,6 +73,18 @@ export function createUI(handlers) {
     handlers.onProjection(on);
   });
 
+  /* ---------------- 本地视频源 ---------------- */
+  const btnLocalVideo = $('btnLocalVideo');
+  const btnResetVideo = $('btnResetVideo');
+  const fileVideo = $('fileVideo');
+  btnLocalVideo.addEventListener('click', () => fileVideo.click());
+  btnResetVideo.addEventListener('click', () => handlers.onResetVideo());
+  fileVideo.addEventListener('change', () => {
+    const file = fileVideo.files && fileVideo.files[0];
+    if (file) handlers.onLocalVideo(file);
+    fileVideo.value = ''; // 允许再次选择同一个文件
+  });
+
   /* ---------------- 视频面板 ---------------- */
   const feedCanvas = $('feedCanvas');
   const fctx = feedCanvas.getContext('2d');
@@ -123,6 +135,16 @@ export function createUI(handlers) {
     btnProj.classList.toggle('off', !on);
   }
 
+  /** 显示当前视频源：默认视频 / 自定义本地文件 */
+  function setVideoSource(name, meta) {
+    const isCustom = !!name;
+    btnLocalVideo.textContent = isCustom ? `视频：${name}` : '切换本地视频…';
+    btnLocalVideo.title = isCustom ? `当前视频：${name} · 点击更换` : '选择一个本地视频文件作为投影画面源';
+    btnLocalVideo.classList.toggle('primary', isCustom);
+    btnResetVideo.hidden = !isCustom;
+    if (meta) $('feedMeta').textContent = meta;
+  }
+
   let toastTimer = 0;
   function toast(msg, ms = 2200) {
     const el = $('toast');
@@ -161,7 +183,7 @@ export function createUI(handlers) {
   }
 
   return {
-    setActiveChannel, setProjectionState, drawFeed, drawThumb, toast,
+    setActiveChannel, setProjectionState, setVideoSource, drawFeed, drawThumb, toast,
     setStats, setLoader, finishLoading, setReticle, feedWrap,
   };
 }

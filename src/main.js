@@ -37,6 +37,8 @@ const ui = createUI({
   onScale: (v) => { lion.setScale(v); tree.setScale(v); },
   onFly: () => selectChannel(selected.id, false),
   onProjection: (on) => { videoOn = on; },
+  onLocalVideo: (file) => loadLocalVideo(file),
+  onResetVideo: () => resetVideo(),
   onFeedClick: (nx, ny) => handleFeedClick(nx, ny),
 });
 
@@ -212,6 +214,53 @@ videoEl.setAttribute('playsinline', '');
 videoEl.style.cssText = 'position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;pointer-events:none;';
 document.body.appendChild(videoEl);
 videoEl.play().catch(() => {});
+
+/* ------------------------------------------- 本地视频源切换 */
+// 所有通道共用同一个 videoEl：换源后画面面板与三维投影同步更新。
+// ObjectURL 只在浏览器本地引用文件，不上传、不落盘。
+const DEFAULT_VIDEO_SRC = './assets/video.mp4';
+let currentObjectUrl = null;
+
+function loadLocalVideo(file) {
+  if (!file) return;
+  if (file.type && !file.type.startsWith('video/')) {
+    ui.toast('请选择视频文件（mp4 / webm / mov 等）');
+    return;
+  }
+  const url = URL.createObjectURL(file);
+  const prev = currentObjectUrl;
+  currentObjectUrl = url;
+  videoEl.src = url;
+  videoEl.load();
+  videoEl.play().catch(() => {});
+  // 释放上一次的 ObjectURL，避免大文件占用的内存无法回收
+  if (prev) URL.revokeObjectURL(prev);
+
+  const resetMeta = () => {
+    const w = videoEl.videoWidth, h = videoEl.videoHeight;
+    ui.setVideoSource(file.name, w && h ? `${w}×${h} · 本地文件 · ${file.name}` : `本地文件 · ${file.name}`);
+  };
+  videoEl.addEventListener('loadedmetadata', resetMeta, { once: true });
+  // 若浏览器解码失败（格式不受支持），给明确提示而不是黑屏
+  videoEl.addEventListener('error', () => {
+    ui.toast('无法解码该视频，请换用 H.264/MP4 等常见格式', 3200);
+    resetVideo();
+  }, { once: true });
+  ui.setVideoSource(file.name, `本地文件 · ${file.name}`);
+  ui.toast(`已接入本地视频：${file.name}`);
+}
+
+function resetVideo() {
+  if (currentObjectUrl) {
+    URL.revokeObjectURL(currentObjectUrl);
+    currentObjectUrl = null;
+  }
+  videoEl.src = DEFAULT_VIDEO_SRC;
+  videoEl.load();
+  videoEl.play().catch(() => {});
+  ui.setVideoSource(null);
+  ui.toast('已恢复默认演示视频');
+}
 
 const feeds = new Map();
 for (const ch of channels) {

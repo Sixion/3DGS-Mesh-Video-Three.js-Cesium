@@ -210,6 +210,8 @@ input[type=range]::-webkit-slider-thumb{
 .btn.primary{border-color:rgba(87,227,205,.45);color:#d9fff8;background:rgba(87,227,205,.12);}
 .btn.primary:hover{background:rgba(87,227,205,.2);}
 .btn.off{color:var(--dim-2);border-color:var(--line);background:transparent;}
+.source-actions{padding-top:7px;}
+.source-actions .btn{font-size:10.5px;letter-spacing:.04em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:7px 8px;}
 
 /* ---------- hint bar ---------- */
 .hintbar{

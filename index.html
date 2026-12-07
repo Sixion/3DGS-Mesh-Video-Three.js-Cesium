@@ -118,6 +118,11 @@
       <button class="btn primary" id="btnFly">飞到该相机</button>
       <button class="btn" id="btnProj">投影中</button>
     </div>
+    <div class="panel-actions source-actions">
+      <button class="btn" id="btnLocalVideo" title="选择一个本地视频文件作为投影画面源">切换本地视频…</button>
+      <button class="btn" id="btnResetVideo" hidden>恢复默认</button>
+    </div>
+    <input type="file" id="fileVideo" accept="video/*" hidden>
     <p class="note tight">相机图标可在场景中直接点选，面板与场景双向联动。</p>
   </aside>
 

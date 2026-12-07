@@ -203,6 +203,7 @@ tools/convert_ply.mjs PLY → 紧凑二进制转换（含坐标转正、归一�
 - **监控通道**：右侧点选通道 → 场景飞到该相机位姿并展开视锥；点击画面里任意像素 → 射线求交定位空间点并放置标记。
 - **场景反查**：点击场景中的建筑表面 → 自动切换为覆盖该表面的相机，视频面板同步切换并在画面上标出对应像素；点击场景中的相机图标 → 面板切到该路画面。
 - **融合参数**：投影强度、深度融合开关、高斯点云尺度。
+- **本地视频**：右侧「切换本地视频…」从本机选一个视频文件（mp4/webm/mov），画面面板与三维投影同步换源；用 `URL.createObjectURL` 在浏览器内引用，不上传、不落盘；「恢复默认」切回演示视频。切换时旧的 ObjectURL 会被释放。
 
 ---
 
@@ -211,8 +212,8 @@ tools/convert_ply.mjs PLY → 紧凑二进制转换（含坐标转正、归一�
 - **真实 3DGS**：`tools/convert_ply.mjs` → `tools/convert_splat.mjs` 两条命令即可换模型，
   后者同时产出 Spark 用的 `.splat` 与投影遮挡用的 `depth.bin`。
 - **真实 Mesh**：`glTF` 用 `GLTFLoader` 加载后挂到 `site.meshGroup`，并把包围盒登记到 `proxies` 供监控画面使用。
-- **真实视频流**：当前已是真实 MP4 接入（`assets/video.mp4`）。换成 RTSP 时把 `<video>` 源换成
-  WebRTC/HLS 播放器，`feed.setVideo(videoEl)` 与投影管线无需改动。
+- **真实视频流**：当前已是真实 MP4 接入（`assets/video.mp4`），也可用界面按钮临时换成任意本地视频。
+  换成 RTSP 时把 `<video>` 源换成 WebRTC/HLS 播放器，`feed.setVideo(videoEl)` 与投影管线无需改动。
 - **卫星影像**：`createViewer()` 中 `baseLayer: false` 改为
   `baseLayer: new Cesium.ImageryLayer(new Cesium.UrlTemplateImageryProvider({...}))`。
 
