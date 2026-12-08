@@ -3,10 +3,12 @@
  * three: x=东, y=上, z=南  （右手系，ENU 中 e×u = -n）
  */
 import * as THREE from 'three';
+import { SCENE } from './config/scene.js';
 
 const Cesium = window.Cesium;
 
-export const ORIGIN = { lon: 112.17553, lat: 37.20048, height: 0 };
+// 地理原点集中在 src/config/scene.js（换场地只改那里）
+export const ORIGIN = SCENE.origin;
 
 export const originCartesian = Cesium.Cartesian3.fromDegrees(
   ORIGIN.lon, ORIGIN.lat, ORIGIN.height

@@ -1,0 +1,74 @@
+/**
+ * 场景配置 —— 换模型 / 换视频 / 换场地，只改这一个文件。
+ *
+ * 坐标一律为 ENU 局部坐标：x = 东、y = 上、z = 南，单位米，
+ * 原点由下面的 origin（经纬度）确定，换算见 src/geo.js。
+ */
+
+export const SCENE = {
+  /* ------------------------------------------------ 地理原点 */
+  // 换场地就改这里（平遥古城）
+  origin: { lon: 112.17553, lat: 37.20048, height: 0 },
+
+  /* ------------------------------------------------ 视频源 */
+  video: {
+    // 投影默认画面；每一路都可以在界面里单独换成本地文件
+    defaultSrc: './assets/video.mp4',
+  },
+
+  /* ------------------------------------------------ 3DGS 实景模型 */
+  splats: {
+    // 'spark' = @sparkjsdev/spark（推荐，质量高）
+    // 'native' = 自研点精灵渲染器，只在 Spark 不可用时兜底
+    renderer: 'spark',
+
+    url: './assets/model.splat',
+    // 落位与姿态（ENU，米）
+    position: [-11.5, 0.04, 8],
+    rotationY: 0,
+    // 在点云自身尺寸之上再乘的缩放；界面「高斯点云尺度」滑杆是在此基础上再乘
+    scale: 0.82,
+
+    // Spark 起不来时，自研渲染器读的中间格式（可用 tools/convert_ply.mjs 生成）
+    fallbackBin: './assets/gauss.bin',
+
+    /**
+     * 深度代理 —— 视频投影能贴在点云表面、而不是穿过去，靠的就是它。
+     *   'auto'      从 .splat 抽样自动生成（推荐：换模型不用再单独配 depth.bin）
+     *   '*.bin'     显式指定离线生成的深度代理（16 B/点：pos f32×3 + radius f32）
+     *   null        关闭（投影会穿进点云，一般不这么用）
+     */
+    depth: 'auto',
+    // auto 模式的抽样步长：3 ≈ 每 3 个点取 1 个，体积为 .splat 的 1/3
+    depthStride: 3,
+  },
+
+  /* ------------------------------------------------ 外部 Mesh（可多个） */
+  // 每个模型都会自动按 targetHeight 归一化（缩放到该高度、底部落地、水平居中），
+  // 所以换模型不用手调 scale / position.y。加模型 = 往数组里再加一项。
+  meshes: [
+    {
+      id: 'screen-wall',
+      url: './assets/mesh/demo.glb',
+      targetHeight: 3.2,        // 归一化后的高度（米）；<=0 保持原尺寸
+      position: [-4.0, 0, 2],   // 落点（ENU：x 东、y 上、z 南）
+      rotationY: 0,             // 绕竖直轴转向（弧度）
+      enabled: true,            // 默认是否显示（界面「外部模型」开关可整体切换）
+    },
+    // {
+    //   id: 'pavilion',
+    //   url: './assets/mesh/pavilion.glb',
+    //   targetHeight: 8,
+    //   position: [12, 0, -6],
+    //   rotationY: 0.4,
+    // },
+  ],
+
+  /* ------------------------------------------------ 示例古树（程序化点云） */
+  tree: {
+    count: 26000,
+    seed: 9,
+    position: [-15.5, 0, -3],
+    scale: 1,
+  },
+};

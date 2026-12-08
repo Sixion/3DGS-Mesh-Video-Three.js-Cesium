@@ -27,6 +27,12 @@ python -m http.server 8080     # Windows 也可双击 start.bat
 
 必须通过 HTTP 访问（Cesium 的 Worker/Assets 与 ES Module 都不支持 `file://`）。
 
+想验证「深度代理用 HTTP Range 分段读取」这条路径，可以用自带的静态服务器（8898 端口，支持 Range）：
+
+```bash
+node tools/serve-range.mjs
+```
+
 ### 仓库里有什么 / 没有什么
 
 | 内容 | 是否入库 | 说明 |
@@ -34,7 +40,7 @@ python -m http.server 8080     # Windows 也可双击 start.bat
 | `src/`、`styles/`、`index.html`、`tools/` | ✅ | 全部源码与转换脚本 |
 | `vendor/`（Cesium / three / Spark） | ✅ | 28 MB，保证 clone 下来即可运行 |
 | `assets/model.splat` | ✅ | 59 MB，1,933,549 个高斯的最终渲染资产 |
-| `assets/depth.bin` | ✅ | 9.8 MB，点云深度代理（投影遮挡用） |
+| `assets/depth.bin` | ✅ | 9.8 MB，旧的离线深度代理；默认已改为从 `.splat` 自动抽样，不再依赖它 |
 | `assets/video.mp4` | ✅ | 1.8 MB 演示视频 |
 | `screenshots/` | ✅ | 说明文档引用 |
 | `2c11a903.ply` | ❌ | 439 MB，超出 GitHub 单文件限制；需自备 |
@@ -65,12 +71,12 @@ node tools/convert_splat.mjs assets/gauss.bin assets/model.splat
 ```bash
 # 1) PLY → 紧凑二进制（采样 / SH-DC 转色 / 坐标转正 / 归一化）
 node tools/convert_ply.mjs 2c11a903.ply 1947063 3.4 "0,0,-1.5707963"
-# 2) 紧凑二进制 → 标准 .splat（32 B/点，Spark 直接吃）+ 深度代理 depth.bin
+# 2) 紧凑二进制 → 标准 .splat（32 B/点，Spark 直接吃）
 node tools/convert_splat.mjs assets/gauss.bin assets/model.splat
 ```
 
-同一条命令还会输出 `assets/depth.bin`（16 B/点，按 1/3 抽样，9.8 MB），
-给视频投影做点云遮挡用，见下一节。
+同一条命令还会顺手输出 `assets/depth.bin`（16 B/点，按 1/3 抽样）。它**不再必需**：
+运行时会直接从 `.splat` 抽样生成深度代理（见下），避免了"模型换了、depth.bin 忘了换"的错配。
 
 - **坐标**：三轴直方图判断原始“上”为 `-x`（地面点堆在 x 最大处），绕 Z 轴 -90° 转正后落地、按高度归一化到 3.4 m。
 - **四元数**：PLY 是 `(w,x,y,z)`，three / .splat 是 `(x,y,z,w)`；顺序错了会得到针状伪影。
@@ -81,8 +87,9 @@ node tools/convert_splat.mjs assets/gauss.bin assets/model.splat
 - **清理 floaters**：3DGS 训练会留下尺度异常大的高斯（直径可达 1 m），在场景里表现为
   半透明白色大圆盘。按尺度分位裁剪：`> 0.05 m` 丢弃（0.7%），`0.04~0.05 m` 压到 0.04 并降 alpha。
 
-> 若换成别的 3DGS 模型，改脚本参数重新生成 `model.splat`；场景内位置/朝向/缩放在
-> `src/main.js` 的 `mesh.position / rotation / scale` 与 `GS_BASE` 三处调整。
+> 换成别的 3DGS 模型只要两步：按上面的命令重新生成 `model.splat`，再到
+> `src/config/scene.js` 的 `splats` 里改 `url / position / rotationY / scale`。
+> 深度代理（投影遮挡用）默认从 `.splat` 自动抽样，**不用再单独生成 `depth.bin`**。
 
 #### 为什么换成 Spark
 
@@ -95,7 +102,7 @@ Spark 走标准 3DGS 路径（半透明 alpha 累积 + EWA 椭圆），同一点
 - 需要 `three/addons/postprocessing/Pass.js`（已随 vendor 提供）；
 - 193 万点排序是 CPU worker 的活，`minSortIntervalMs` 限到 120 ms；低配机器可把采样点数降到 60~80 万。
 
-#### 视频投影的遮挡：`assets/depth.bin`（点云深度代理）
+#### 视频投影的遮挡：点云深度代理（运行时自动生成）
 
 Spark 是「逐点 alpha 累积 → 全屏合成」的路径，**从不向主深度缓冲写点云表面深度**。
 而视频投影的每个像素都要**由深度反推世界坐标**再求投影机 UV：
@@ -104,11 +111,16 @@ Spark 是「逐点 alpha 累积 → 全屏合成」的路径，**从不向主深
 
 所以单独出一张点云深度图（`src/render/splatDepth.js`）：
 
-- 转换阶段按 1/3 抽样导出点中心 + 半径（16 B/点），运行时只用 `THREE.Points`
-  渲染深度、关闭颜色写入，一帧一次，开销很小；
-- 合成时取 `min(几何深度, 点云深度)` 重建世界点，点云像素于是用**自己的表面深度**求 UV；
+- 深度代理由 `.splat` 自动抽样（每 `depthStride` 点取 1 个，只留点中心与半径），
+  运行时用 `THREE.Points` 渲一张纯深度图、一帧一次，开销很小；
+- 抽样时走 HTTP Range 只下载文件前 1/3（59 MB → 19.7 MB）；服务器不支持 Range
+  （如 `python -m http.server`）时退回整文件读取，结果一致；
 - 点与点之间有 1~2 像素缝隙，合成里再做 3x3 最小值滤波把缝补上，遮挡边界才连续；
+- 合成时取 `min(几何深度, 点云深度)` 重建世界点，点云像素于是用**自己的表面深度**求 UV；
 - 图层开关关闭 3DGS 时自动停用这张贴图。
+
+这样换 3DGS 模型时不会出现"忘了同步 depth.bin"的错配。
+`assets/depth.bin` 是早先的离线产物，只有把 `splats.depth` 显式写成该路径时才会用到。
 
 同时把 `SparkRenderer` 的 `depthWrite` 关掉：它的最终产物是一张全屏 quad，
 开深度写入只会把 quad 自己的 z 塞进深度纹理，反而污染主深度。
@@ -139,6 +151,31 @@ Spark 是「逐点 alpha 累积 → 全屏合成」的路径，**从不向主深
   生成 `CanvasTexture` 供「视频面板」与「三维投影」共用同一份画面。
 - 投影仍走深度反投影管线：视频随表面起伏贴合，随视角变化透视正确。
 - 换成真实 RTSP 流时，把 `<video>` 换成 WebRTC/HLS 播放器即可，`feed.setVideo(videoEl)` 接口不变。
+
+---
+
+## 1.2 配置层：换模型 / 换视频 / 换场地
+
+所有可调参数集中在 `src/config/`，业务代码里不再有模型路径与落位硬编码：
+
+| 文件 | 管什么 |
+|---|---|
+| `src/config/scene.js` | 地理原点、默认视频、3DGS（url / 落位 / 姿态 / 缩放 / 深度代理）、外部 Mesh 列表、示例古树 |
+| `src/config/channels.js` | 4 路相机位姿（`pos / target / fovH / far`）—— 决定视频投到哪一面 |
+
+常见操作：
+
+- **换 3DGS**：生成新的 `model.splat` → 改 `SCENE.splats` 的 `url` 与 `position`（可顺手调 `scale`、
+  用 `rotationY` 转向）。深度代理自动跟随；场地里的采集范围框、`anchors`、监控画面里的点云团
+  都从 `position` 推导，不用再改 `site.js`。
+- **换 / 加 Mesh**：往 `SCENE.meshes` 数组里加一项（`url / targetHeight / position / rotationY`）。
+  多个模型可共存，左侧「外部模型」开关整体控制，单项可用 `enabled: false` 默认隐藏。
+- **换视频**：运行时在界面上给每一路单独选文件；换默认演示视频改 `SCENE.video.defaultSrc`
+  （或直接同名覆盖 `assets/video.mp4`）。
+- **换场地**：改 `SCENE.origin` 的经纬度，再把 `channels.js` 的机位调到新场地坐标。
+
+程序化建筑群（`src/scene/site.js`）仍是代码生成、不在配置里；它接受 `gsPos / treeAt`，
+用于把 3DGS 范围框与监控画面代理对齐。
 
 ---
 
@@ -181,13 +218,15 @@ index.html            界面结构 / importmap
 styles/main.css       深色玻璃拟态 UI
 src/
   main.js             编排：渲染循环、交互、联动
+  config/scene.js     ★ 场景配置：原点 / 视频 / 3DGS / Mesh 列表 / 古树
+  config/channels.js  ★ 4 路相机位姿（决定视频投到哪一面）
   cesium.js           Cesium 场景与相机同步、飞行
   geo.js              ECEF ↔ ENU(three) 坐标
   textures.js         程序化贴图（石板 / 青砖 / 木格栅 / 瓦垄 / 匾额 / 图标）
   ui.js               面板、通道列表、缩略图、时钟
   scene/site.js       楼阁 / 牌楼 / 店铺 / 城墙 / 树 / 行人（并产出监控画面用的代理体积）
   scene/splats.js     3DGS 渲染器（回退用）+ SDF 采样生成点云
-  render/splatDepth.js      点云深度代理：投影按点云表面贴合
+  render/splatDepth.js      点云深度代理：投影按点云表面贴合（可从 .splat 自动抽样）
   render/projectionShadow.js 投影机视角深度图：点云/建筑挡住投向背后的光
   scene/channels.js   4 路监控通道、视锥、图标
   scene/feed.js       按通道位姿实时绘制"监控画面"（与三维场景共用几何，投影后自然对齐）
@@ -219,10 +258,12 @@ tools/convert_ply.mjs PLY → 紧凑二进制转换（含坐标转正、归一�
 
 ## 4. 替换为真实数据
 
-- **真实 3DGS**：`tools/convert_ply.mjs` → `tools/convert_splat.mjs` 两条命令即可换模型，
-  后者同时产出 Spark 用的 `.splat` 与投影遮挡用的 `depth.bin`。
-- **真实 Mesh**：见下节「4.1 换成外部 Mesh 模型」。
-- **真实视频流**：当前已是真实 MP4 接入（`assets/video.mp4`），也可用界面按钮临时换成任意本地视频。
+所有入口都在 `src/config/` 下（见 1.2 节），业务代码不需要改：
+
+- **真实 3DGS**：`tools/convert_ply.mjs` → `tools/convert_splat.mjs` 换出新的 `model.splat`，
+  再改 `SCENE.splats.url / position`。深度代理自动从 `.splat` 抽样，不再需要同步 `depth.bin`。
+- **真实 Mesh**：往 `SCENE.meshes` 里加一项，见下节「4.1 换成外部 Mesh 模型」。
+- **真实视频流**：当前已是真实 MP4 接入（`assets/video.mp4`），界面上可给每一路单独换成任意本地视频。
   换成 RTSP 时把 `<video>` 源换成 WebRTC/HLS 播放器，`feed.setVideo(videoEl)` 与投影管线无需改动。
 - **卫星影像**：`createViewer()` 中 `baseLayer: false` 改为
   `baseLayer: new Cesium.ImageryLayer(new Cesium.UrlTemplateImageryProvider({...}))`。
@@ -239,15 +280,20 @@ tools/convert_ply.mjs PLY → 紧凑二进制转换（含坐标转正、归一�
 ### 接入步骤
 
 1. **放模型**：`.glb`（单文件最佳）或 `.gltf + .bin + 贴图` 整个目录，放到 `assets/mesh/`。
-2. **改一行配置**：`src/main.js` 里的 `EXTERNAL_MESH`：
+2. **加一项配置**：`src/config/scene.js` 的 `meshes` 数组：
 
 ```js
-const EXTERNAL_MESH = {
-  url: './assets/mesh/你的模型.glb',
-  targetHeight: 12,        // 归一化后的高度（米），<=0 表示保持原尺寸
-  position: [-4.0, 0, 2],  // 落点（ENU：x 东、y 上、z 南）
-  rotationY: 0,            // 绕竖直轴转向（弧度）
-};
+meshes: [
+  {
+    id: 'screen-wall',
+    url: './assets/mesh/你的模型.glb',
+    targetHeight: 12,        // 归一化后的高度（米），<=0 表示保持原尺寸
+    position: [-4.0, 0, 2],  // 落点（ENU：x 东、y 上、z 南）
+    rotationY: 0,            // 绕竖直轴转向（弧度）
+    enabled: true,           // 默认显隐（界面「外部模型」开关可整体切换）
+  },
+  // 再加一项就是第二个模型，可共存
+],
 ```
 
 `loadExternalMesh()` 会自动完成：**按包围盒缩放到 targetHeight、底部落到 y=0、水平居中**，
@@ -273,10 +319,12 @@ const EXTERNAL_MESH = {
 
 - 叠加层整体绘制在 Cesium canvas 之上，因此当相机降到地平线以下或建筑被地形遮挡时，
   三维对象不会与 Cesium 地形做深度合成（本场景为平坦场地，已对相机高度做约束）。
-- 点云深度代理按 1/3 抽样，投到点云上时边缘会有半个像素级的台阶；需要更精细可把
-  `convert_splat.mjs` 里的 `DEPTH_STRIDE` 改成 1（体积、开销各翻 3 倍）。
-- 4 路通道默认引用同一个视频文件（演示素材只有一路）；每路各有一个 `<video>`，
-  多路同时投影时是 4 路并发解码。若视频源不可用，`SyntheticFeed` 会自动回退到
+- 点云深度代理默认按 1/3 抽样（`SCENE.splats.depthStride = 3`），投到点云上时边缘会有半个像素级的台阶；
+  需要更精细把它改成 1（体积、开销各翻 3 倍），模型的下载量也会随之变成整份 `.splat`。
+- **外部模型只支持一个像素尺度**：`SCENE.meshes` 里可以放多个模型，但它们的材质都会被强制成
+  不透明 + `FrontSide`（见 4.1 注意事项）；真正的玻璃幕墙/植被贴片需要单独处理。
+- 多路同时投影时每路默认引用同一个演示视频，但界面已支持**每路单独换本地视频**；
+  4 路各挂一个 `<video>`，同时投影就是 4 路并发解码。若视频源不可用，`SyntheticFeed` 会自动回退到
   "按相机位姿实时绘制"的模拟画面，投影管线保持不变。
 - 多路同时投影时每路要各渲染一张投影机深度图：路数 > 1 时统一降到 512²，
   路数越多单路遮挡精度略降（4 路时约 0.5 m/纹素）；若只关心某一路，用「仅当前」即可恢复 1024²。

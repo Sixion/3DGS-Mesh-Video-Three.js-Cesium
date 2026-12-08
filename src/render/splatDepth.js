@@ -98,8 +98,8 @@ export class SplatDepth {
 
   /**
    * 读深度代理 `assets/depth.bin`（16 B/点：先 n×3 个 f32 位置，再 n 个 f32 半径）。
-   * 由 tools/convert_splat.mjs 按 1/3 抽样生成，只有 .splat 的 1/6 体积，
-   * 既省下载也省渲染开销；坐标与 model.splat 完全同源。
+   * 由 tools/convert_splat.mjs 按 1/3 抽样生成，只有 .splat 的 1/6 体积。
+   * 现在默认走 fromSplat() 自动生成，这个接口保留给「显式指定离线代理」的场景。
    */
   static async load(url) {
     const res = await fetch(url);
@@ -112,6 +112,69 @@ export class SplatDepth {
     const scales = new Float32Array(buf, n * 12, n);
     const sd = new SplatDepth(positions, scales, n);
     return sd;
+  }
+
+  /**
+   * 直接从 .splat 抽样生成深度代理 —— 换模型时不再需要单独配 depth.bin。
+   *
+   * .splat（antimatter15 格式）是 32 B/点的定长记录：
+   *   [0,12) position f32×3 / [12,24) scale f32×3 / [24,32) rgba + quat
+   * 所以"每 stride 个点取 1 个"只需要文件的前 1/stride 字节，用 HTTP Range
+   * 只下载这一段即可（59 MB 的模型只要下 19.7 MB）。
+   *
+   * 服务器不支持 Range 时（例如 `python -m http.server`）会拿到整个文件，
+   * 此时从全量数据里抽样，结果一致，只是多花了带宽。
+   */
+  static async fromSplat(url, opts = {}) {
+    const stride = Math.max(1, Math.floor(opts.stride || 3));
+    const head = await fetch(url, { headers: { Range: 'bytes=0-0' } });
+    if (!head.ok) throw new Error(`3DGS 模型读取失败: ${head.status}`);
+
+    let buf;
+    if (head.status === 206) {
+      const total = Number((head.headers.get('content-range') || '').split('/')[1] || 0);
+      head.body?.cancel().catch(() => {});
+      if (total >= 32) {
+        const points = Math.floor(total / 32 / stride);
+        const bytes = Math.min(total, points * stride * 32);
+        const res = await fetch(url, { headers: { Range: `bytes=0-${bytes - 1}` } });
+        if (!res.ok) throw new Error(`3DGS 模型分段读取失败: ${res.status}`);
+        buf = await res.arrayBuffer();
+      } else {
+        // 跨域未暴露 Content-Range 时算不出需要多少字节，退回整文件读取
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`3DGS 模型读取失败: ${res.status}`);
+        buf = await res.arrayBuffer();
+      }
+    } else {
+      buf = await head.arrayBuffer();
+    }
+    return SplatDepth.fromBuffer(buf, stride);
+  }
+
+  /** 从 .splat 的 ArrayBuffer 抽样出位置与半径（与 depth.bin 同口径） */
+  static fromBuffer(buf, stride = 3) {
+    const dv = new DataView(buf);
+    const total = Math.floor(buf.byteLength / 32);
+    const count = Math.floor(total / stride);
+    if (count <= 0) throw new Error('3DGS 模型为空（不是 .splat 或文件损坏）');
+
+    const positions = new Float32Array(count * 3);
+    const scales = new Float32Array(count);
+    // 抽样越稀，单点半径放大越多（与原 depth.bin 的 sqrt(stride) 口径一致），
+    // 否则投影机的深度图会在点之间留缝，遮挡判定漏光。
+    const expand = Math.sqrt(stride);
+    for (let k = 0; k < count; k++) {
+      const off = k * stride * 32;
+      positions[k * 3] = dv.getFloat32(off, true);
+      positions[k * 3 + 1] = dv.getFloat32(off + 4, true);
+      positions[k * 3 + 2] = dv.getFloat32(off + 8, true);
+      const sx = dv.getFloat32(off + 12, true);
+      const sy = dv.getFloat32(off + 16, true);
+      const sz = dv.getFloat32(off + 20, true);
+      scales[k] = Math.max(sx, sy, sz) * expand;
+    }
+    return new SplatDepth(positions, scales, count);
   }
 
   setSize(w, h) {

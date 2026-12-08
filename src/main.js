@@ -16,6 +16,7 @@ import { SplatDepth } from './render/splatDepth.js';
 import { ProjectionShadow, SHADOW_LAYER } from './render/projectionShadow.js';
 import { createUI } from './ui.js';
 import { envTexture } from './textures.js';
+import { SCENE } from './config/scene.js';
 
 const Cesium = window.Cesium;
 const overlay = document.getElementById('overlay');
@@ -113,34 +114,35 @@ scene.add(fill);
 ui.setLoader(0.12, '构建 Mesh 建筑群 / 地面');
 await wait();
 
-const site = buildSite();
+const site = buildSite({
+  // 3DGS 落位来自配置，场地里的采集范围框 / 锚点 / 监控画面代理团跟着走
+  gsPos: new THREE.Vector3(...SCENE.splats.position),
+  treeAt: new THREE.Vector3(...SCENE.tree.position),
+});
 scene.add(site.root);
 // layer 2 = 参与「投影机方向遮挡」的物体（与图层显隐用的 0/1 互不影响）
 site.root.traverse((o) => { if (o.isMesh) o.layers.enable(SHADOW_LAYER); });
 
-/* ------------------------------------------- 外部 Mesh 模型（可选，共存） */
-// 换成自己的模型：把 .glb 放到 assets/mesh/ 下，改这里的 url 即可；
-// url 留空则只显示程序化建筑群。模型会自动按 targetHeight 归一化
-// （底部落地 + 水平居中），所以换模型不用手调 scale / position.y。
-// 注意：外部模型必须走 three 的 GLTFLoader（不能用 Cesium 的 Model），
-// 否则拿不到深度缓冲与投影机阴影图，投影会错位/穿模，详见 loadMesh.js。
-const EXTERNAL_MESH = {
-  url: './assets/mesh/demo.glb', // 换成自己的模型：放到 assets/mesh/ 下改这一行
-  targetHeight: 3.2,       // 归一化后的高度（米），<=0 保持原尺寸
-  position: [-4.0, 0, 2], // 落点（ENU：x 东、y 上、z 南）
-  rotationY: 0,            // 绕竖直轴转向（弧度）
-};
-let externalMesh = null;
+/* ------------------------------------------- 外部 Mesh 模型（可多个） */
+// 模型清单在 src/config/scene.js 的 meshes 数组里：加一项就能多接一个模型。
+// 每个模型自动按 targetHeight 归一化（底部落地 + 水平居中），换模型不用手调
+// scale / position.y。注意：外部模型必须走 three 的 GLTFLoader（不能用 Cesium
+// 的 Model），否则拿不到深度缓冲与投影机阴影图，投影会错位/穿模，详见 loadMesh.js。
+const externalMeshes = [];
 let extMeshOn = true;
-if (EXTERNAL_MESH.url) {
-  loadExternalMesh(EXTERNAL_MESH.url, EXTERNAL_MESH)
+
+for (const cfg of SCENE.meshes) {
+  if (!cfg.url) continue;
+  loadExternalMesh(cfg.url, cfg)
     .then((m) => {
-      externalMesh = m.group;
-      externalMesh.visible = extMeshOn;
+      m.group.name = cfg.id || `ext-${externalMeshes.length}`;
+      m.group.userData.config = cfg;
+      m.group.visible = extMeshOn && cfg.enabled !== false;
       // 独立于 site.meshGroup：这样「Mesh 建筑群」与「外部模型」可以分开开关对比
-      scene.add(externalMesh);
-      console.info('[外部模型] 已加载，原始尺寸', m.size.toArray().map((v) => +v.toFixed(2)));
-      ui.toast('外部模型已加载');
+      scene.add(m.group);
+      externalMeshes.push(m);
+      console.info(`[外部模型] ${m.group.name} 已加载，原始尺寸`, m.size.toArray().map((v) => +v.toFixed(2)));
+      ui.toast(`外部模型 ${m.group.name} 已加载`);
     })
     .catch((err) => {
       console.warn('[外部模型] 加载失败：', err.message);
@@ -151,7 +153,8 @@ if (EXTERNAL_MESH.url) {
 /* ------------------------------------------------------- Spark 3DGS */
 // World Labs 的 3DGS 渲染库：EWA 投影 + 全局深度排序 + 每点椭球，
 // 比手写点精灵质量高一个档次；depthWrite 打开后与 Mesh、视频投影共享同一深度缓冲。
-const USE_SPARK = true;
+const SPLAT = SCENE.splats;
+const USE_SPARK = SPLAT.renderer !== 'native';
 const spark = USE_SPARK ? new SparkRenderer({
   renderer,
   depthTest: true,
@@ -167,28 +170,27 @@ const spark = USE_SPARK ? new SparkRenderer({
 if (spark) { spark.name = 'spark'; scene.add(spark); }
 
 /* ---------------------------------------------------------------- 3DGS */
-ui.setLoader(0.26, '加载 3DGS 实景模型（2c11a903.ply）');
+ui.setLoader(0.26, '加载 3DGS 实景模型');
 await wait();
 
 const splatGroup = new THREE.Group();
 scene.add(splatGroup);
 
-const GS_BASE = 0.82;
 let lion;
 if (USE_SPARK) try {
   let done;
   const loaded = new Promise((res) => (done = res));
   const mesh = new SplatMesh({
-    url: './assets/model.splat',
+    url: SPLAT.url,
     onLoad: () => done(),
   });
   await Promise.race([
     loaded,
     new Promise((_, rej) => setTimeout(() => rej(new Error('3DGS 加载超时')), 150000)),
   ]);
-  mesh.position.set(-11.5, 0.04, 8);
-  mesh.rotation.y = 0;
-  mesh.scale.setScalar(GS_BASE);
+  mesh.position.set(...SPLAT.position);
+  mesh.rotation.y = SPLAT.rotationY;
+  mesh.scale.setScalar(SPLAT.scale);
   splatGroup.add(mesh);
 
   // 对外保持与自研 SplatField 一致的最小接口，避免改动其它模块
@@ -196,7 +198,7 @@ if (USE_SPARK) try {
     mesh,
     points: mesh,
     get count() { return mesh.numSplats || 0; },
-    setScale(mul) { mesh.scale.setScalar(GS_BASE * mul); },
+    setScale(mul) { mesh.scale.setScalar(SPLAT.scale * mul); },
     sort() {},
     updateUniforms() {},
   };
@@ -206,30 +208,36 @@ if (USE_SPARK) try {
 if (!USE_SPARK || !lion) {
   let native;
   try {
-    native = await SplatField.fromBinary('./assets/gauss.bin', { name: 'ply-2c11a903', sizeMul: 1 });
+    native = await SplatField.fromBinary(SPLAT.fallbackBin, { name: 'ply-fallback', sizeMul: 1 });
   } catch (err) {
     console.warn('真实 3DGS 加载失败，回退示例点云：', err);
     native = new SplatField('lion', makeLionSplats(42000, 20251206), { baseScale: 1 });
   }
-  native.points.position.set(-11.5, 0.04, 8);
-  native.points.scale.setScalar(0.82);
+  native.points.position.set(...SPLAT.position);
+  native.points.scale.setScalar(SPLAT.scale);
   splatGroup.add(native.points);
   lion = native;
 }
 
 /* --------------------------------------- 3DGS 深度代理（投影遮挡用） */
 // 后台加载，不阻塞首屏；就绪前投影回落到几何深度（不影响其它功能）。
-// 延后到首屏渲染之后再拉：单线程静态服务器上，9.8MB 的代理会和视频抢带宽，
-// 抢在前面会让监控面板先黑屏几秒。
+// 延后到首屏渲染之后再拉，避免和视频抢带宽把监控面板拖成黑屏。
+// depth: 'auto' 时直接从 .splat 抽样生成（换模型不用再单独配 depth.bin），
+// 只读文件前 1/stride 的字节（服务器支持 Range 时），见 SplatDepth.fromSplat。
 let splatDepth = null;
-if (lion && lion.mesh) {
+if (lion && lion.mesh && SPLAT.depth) {
   const startDepthProxy = () => {
-    SplatDepth.load('./assets/depth.bin')
+    const job = SPLAT.depth === 'auto'
+      ? SplatDepth.fromSplat(SPLAT.url, { stride: SPLAT.depthStride })
+      : SplatDepth.load(SPLAT.depth);
+    job
       .then((sd) => {
+        if (!sd) return;
         sd.points.layers.enable(SHADOW_LAYER);
         splatDepth = sd;
+        console.info(`[3DGS 深度代理] ${sd.count} 点 · ${SPLAT.depth === 'auto' ? 'auto(1/' + SPLAT.depthStride + ')' : '离线文件'}`);
       })
-      .catch((err) => console.warn('3DGS 深度代理不可用：', err));
+      .catch((err) => console.warn('3DGS 深度代理不可用：', err.message));
   };
   if (document.readyState === 'complete') setTimeout(startDepthProxy, 1200);
   else window.addEventListener('load', () => setTimeout(startDepthProxy, 1200), { once: true });
@@ -238,9 +246,10 @@ if (lion && lion.mesh) {
 ui.setLoader(0.56, '重建 3DGS 古槐点云');
 await wait();
 
-const treeData = makeTreeSplats(26000, 9);
+const treeData = makeTreeSplats(SCENE.tree.count, SCENE.tree.seed);
 const tree = new SplatField('tree', treeData, { baseScale: 1 });
-tree.points.position.set(-15.5, 0, -3);
+tree.points.position.set(...SCENE.tree.position);
+tree.points.scale.setScalar(SCENE.tree.scale);
 tree.points.layers.enable(SHADOW_LAYER);
 splatGroup.add(tree.points);
 
@@ -255,7 +264,7 @@ scene.add(layer.group);
 // 多路同时投影时每路需要一个独立的 <video>：共用同一个元素的话，
 // 四路画面永远同步、看上去只像一路。这里按通道各建一个（默认同源，
 // 但按序号错开播放时间点，画面内容因此不同）。
-const DEFAULT_VIDEO_SRC = './assets/video.mp4';
+const DEFAULT_VIDEO_SRC = SCENE.video.defaultSrc;
 const channelVideos = new Map();
 
 function createChannelVideo(idx) {
@@ -576,7 +585,12 @@ function setLayer(key, on) {
   if (key === 'icon') layer.iconGroup.visible = on;
   if (key === 'people') site.peopleGroup.visible = on;
   // 外部模型独立显隐：与「Mesh 建筑群」互不影响，方便两者对比
-  if (key === 'extmesh') { extMeshOn = on; if (externalMesh) externalMesh.visible = on; }
+  if (key === 'extmesh') {
+    extMeshOn = on;
+    for (const m of externalMeshes) {
+      m.group.visible = on && (m.group.userData.config?.enabled !== false);
+    }
+  }
 }
 
 function projectToChannel(p, ch) {
@@ -943,13 +957,16 @@ requestAnimationFrame(frame);
 
 window.__demo = {
   viewer, scene, camera, channels, lion, tree, site, selectChannel, flyToView, flyToPose, setPose,
-  splatDepth, compositor, feeds, layer, ui, sun, renderer, THREE, spark, marker, splatGroup,
+  get splatDepth() { return splatDepth; },
+  compositor, feeds, layer, ui, sun, renderer, THREE, spark, marker, splatGroup,
+  SCENE, externalMeshes,
   shadows, projSet, toggleProjChannel, setOnlyProjChannel, channelVideos, channelSources,
   loadLocalVideo, resetChannelVideo, resetAllVideos,
   get projectionShadow() { return shadows.get(selected.id) || null; },
   dragProxy,
   pick: handleScenePick, ray: _ray,
   getSplatDepth: () => splatDepth,
+  setSplatDepth: (sd) => { splatDepth = sd; }, // 调试：A/B 对比不同深度代理
   getDragMode: () => dragMode,
   setChannelPose: (id, x, y, z) => {
     const ch = channels.find((c) => c.id === id);

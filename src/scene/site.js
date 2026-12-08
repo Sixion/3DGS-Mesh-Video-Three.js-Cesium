@@ -429,7 +429,15 @@ function buildPerson(color) {
 }
 
 /* --------------------------------------------------------------- site */
-export function buildSite() {
+/**
+ * @param {object} [opts]
+ * @param {THREE.Vector3} [opts.gsPos] 3DGS 落位（ENU）。场地里的采集范围框、
+ *   锚点与「监控画面里的点云团」都会跟着这个位置走，换模型位置不用再改这里。
+ * @param {THREE.Vector3} [opts.treeAt] 示例古槐落位（监控画面里的点云团跟随）
+ */
+export function buildSite(opts = {}) {
+  const gsPos = opts.gsPos || new THREE.Vector3(-11.5, 0, 8);
+  const treeAt = opts.treeAt || new THREE.Vector3(-15.5, 0, -3);
   loadMaterials();
   const root = new THREE.Group();
   const meshGroup = new THREE.Group();      // 可显隐的建筑 Mesh
@@ -527,7 +535,7 @@ export function buildSite() {
     blobs.push({ p: new THREE.Vector3(x, 4.9, z), r: 2.7, color: '#4c5e39' });
   }
   /* 3DGS 古槐 */
-  blobs.push({ p: new THREE.Vector3(-15.5, 4.9, -3), r: 3.1, color: '#51643c' });
+  blobs.push({ p: new THREE.Vector3(treeAt.x, 4.9, treeAt.z), r: 3.1, color: '#51643c' });
 
   /* 3DGS 实景模型：采集范围框（真实点云落位处） */
   const markMat = new THREE.MeshBasicMaterial({
@@ -539,10 +547,10 @@ export function buildSite() {
     m.position.set(x, 0.03, z);
     gsMark.add(m);
   }
-  gsMark.position.set(-11.5, 0, 8);
+  gsMark.position.set(gsPos.x, 0, gsPos.z);
   meshGroup.add(gsMark);
-  anchors.lion = new THREE.Vector3(-11.5, 1.6, 8);
-  blobs.push({ p: new THREE.Vector3(-11.5, 1.4, 8), r: 2.4, color: '#9a9488' });
+  anchors.lion = new THREE.Vector3(gsPos.x, 1.6, gsPos.z);
+  blobs.push({ p: new THREE.Vector3(gsPos.x, 1.4, gsPos.z), r: 2.4, color: '#9a9488' });
 
   /* 市集摊位 */
   for (const [x, z, rot] of [[-4.5, 15.5, 0.2], [7.5, -16, -0.3], [-8, -14, 0.5]]) {

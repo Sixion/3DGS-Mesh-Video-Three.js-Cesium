@@ -4,46 +4,26 @@
 import * as THREE from 'three';
 import { cameraIconTexture } from '../textures.js';
 
-const V = (x, y, z) => new THREE.Vector3(x, y, z);
+import { CHANNEL_DEFS } from '../config/channels.js';
 
-export const CHANNEL_DEFS = [
-  {
-    id: 'cam-01', name: 'CAM-01 广场全景', short: 'CAM-01',
-    sub: '东南立杆 · 8.6m · 全景', color: '#57e3cd',
-    pos: V(19.5, 8.4, 18), target: V(-2, 4.2, -6), fovH: 62, far: 80,
-    res: '1920×1080', codec: 'H.265', fps: 25,
-  },
-  {
-    id: 'cam-02', name: 'CAM-02 牌楼正面', short: 'CAM-02',
-    sub: '南广场 · 5.2m · 牌楼', color: '#ffb257',
-    pos: V(0.5, 5.2, 13.5), target: V(0, 4.6, 27), fovH: 66, far: 50,
-    res: '1920×1080', codec: 'H.265', fps: 25,
-  },
-  {
-    id: 'cam-03', name: 'CAM-03 实景重建特写', short: 'CAM-03',
-    sub: '3DGS 展区 · 2.6m · 近景', color: '#ff8aa8',
-    pos: V(-7.4, 2.1, 13.4), target: V(-11.2, 1.5, 8), fovH: 50, far: 40,
-    res: '2560×1440', codec: 'H.265', fps: 30,
-  },
-  {
-    id: 'cam-04', name: 'CAM-04 楼阁北望', short: 'CAM-04',
-    sub: '北城墙 · 8.8m · 长焦', color: '#7fb6ff',
-    pos: V(0, 8.8, -38), target: V(0, 6.5, -8), fovH: 36, far: 100,
-    res: '1920×1080', codec: 'H.264', fps: 25,
-  },
-];
+// 通道位姿数据集中在 src/config/channels.js，这里只做几何构建。
+export { CHANNEL_DEFS };
+
+const toVec = (p) => (p && p.isVector3 ? p : new THREE.Vector3(p[0], p[1], p[2]));
 
 export function createChannels(defs = CHANNEL_DEFS) {
   return defs.map((d) => {
+    const pos = toVec(d.pos);
+    const target = toVec(d.target);
     const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.3, d.far ?? 100);
-    camera.position.copy(d.pos);
+    camera.position.copy(pos);
     camera.up.set(0, 1, 0);
-    camera.lookAt(d.target);
+    camera.lookAt(target);
     const fovV = (2 * Math.atan(Math.tan((d.fovH * Math.PI) / 180 / 2) / (16 / 9)) * 180) / Math.PI;
     camera.fov = fovV;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld(true);
-    return { ...d, camera, fovV, projView: new THREE.Matrix4() };
+    return { ...d, pos, target, camera, fovV, projView: new THREE.Matrix4() };
   });
 }
 
