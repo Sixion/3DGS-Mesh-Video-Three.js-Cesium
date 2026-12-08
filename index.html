@@ -126,11 +126,12 @@
       <button class="btn" id="btnProj">投影中</button>
     </div>
     <div class="panel-actions source-actions">
-      <button class="btn" id="btnLocalVideo" title="选择一个本地视频文件作为投影画面源">切换本地视频…</button>
+      <button class="btn" id="btnLocalVideo" title="为当前选中通道选择本地视频文件">当前通道视频…</button>
       <button class="btn" id="btnResetVideo" hidden>恢复默认</button>
+      <button class="btn" id="btnResetAll" hidden title="把所有通道的视频源都还原为默认演示视频">全部还原</button>
     </div>
     <input type="file" id="fileVideo" accept="video/*" hidden>
-    <p class="note tight">通道右侧方框可勾选多路同时投影；相机图标可在场景中直接点选。</p>
+    <p class="note tight">每路通道左侧的胶片按钮可单独选择本地视频；右侧方框勾选是否参与多路同时投影。</p>
   </aside>
 
   <footer class="hintbar">

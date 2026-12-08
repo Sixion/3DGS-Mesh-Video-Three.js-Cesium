@@ -17,6 +17,9 @@ export function createUI(handlers) {
         <div class="chan-name">${ch.name}</div>
         <div class="chan-sub">${ch.sub}</div>
       </div>
+      <span class="chan-src" role="button" title="为此路选择本地视频" aria-label="为此路选择本地视频">
+        <svg viewBox="0 0 12 12" fill="none"><path d="M1.5 3.2h9v5.6h-9z" stroke="currentColor" stroke-width="1.1"/><path d="M4 3.2V1.7M8 3.2V1.7M4.6 5.4l2.6 1.5-2.6 1.5z" fill="currentColor" stroke="currentColor" stroke-width=".6"/></svg>
+      </span>
       <span class="chan-proj" role="switch" title="加入多路同时投影（可多选）"></span>
       <span class="chan-dot"></span>`;
     btn.addEventListener('click', () => handlers.onChannel(ch.id, false));
@@ -26,8 +29,14 @@ export function createUI(handlers) {
       e.stopPropagation();
       handlers.onChannelProj(ch.id, !proj.classList.contains('on'));
     });
+    // 每路独立换视频源：只作用于这一路，不影响其它通道
+    const src = btn.querySelector('.chan-src');
+    src.addEventListener('click', (e) => {
+      e.stopPropagation();
+      pickVideo(ch.id);
+    });
     chanList.appendChild(btn);
-    items.set(ch.id, { btn, thumb: btn.querySelector('canvas'), proj });
+    items.set(ch.id, { btn, thumb: btn.querySelector('canvas'), proj, src, name: ch.name, channel: ch });
   }
 
   /* ---------------- 图层开关 ---------------- */
@@ -83,15 +92,31 @@ export function createUI(handlers) {
     handlers.onProjection(on);
   });
 
-  /* ---------------- 本地视频源 ---------------- */
+  /* ---------------- 本地视频源（每路独立） ---------------- */
   const btnLocalVideo = $('btnLocalVideo');
   const btnResetVideo = $('btnResetVideo');
+  const btnResetAll = $('btnResetAll');
   const fileVideo = $('fileVideo');
-  btnLocalVideo.addEventListener('click', () => fileVideo.click());
-  btnResetVideo.addEventListener('click', () => handlers.onResetVideo());
+
+  // 每个通道当前的视频源信息（name / meta），未自定义即 null
+  const sources = new Map();
+  let activeId = null;
+  let pendingId = null;
+
+  /** 打开文件选择器；channelId 指定目标通道 */
+  function pickVideo(channelId) {
+    pendingId = channelId || activeId;
+    fileVideo.click();
+  }
+
+  btnLocalVideo.addEventListener('click', () => pickVideo(activeId));
+  btnResetVideo.addEventListener('click', () => handlers.onResetVideo(activeId));
+  btnResetAll.addEventListener('click', () => handlers.onResetAllVideos());
   fileVideo.addEventListener('change', () => {
     const file = fileVideo.files && fileVideo.files[0];
-    if (file) handlers.onLocalVideo(file);
+    const id = pendingId || activeId;
+    pendingId = null;
+    if (file && id) handlers.onLocalVideo(file, id);
     fileVideo.value = ''; // 允许再次选择同一个文件
   });
 
@@ -154,11 +179,13 @@ export function createUI(handlers) {
   }
 
   function setActiveChannel(ch) {
+    activeId = ch.id;
     for (const [id, it] of items) it.btn.classList.toggle('on', id === ch.id);
     $('feedName').textContent = ch.name;
     $('feedMeta').textContent = `${ch.res} · ${ch.codec} · ${ch.fps}fps`;
     $('statLink').textContent = `融合通道 ${ch.short}`;
     setReticle(null);
+    syncSourceBar(); // 底部按钮跟着显示这一路自己的视频源
   }
 
   function setProjectionState(on) {
@@ -166,14 +193,47 @@ export function createUI(handlers) {
     btnProj.classList.toggle('off', !on);
   }
 
-  /** 显示当前视频源：默认视频 / 自定义本地文件 */
-  function setVideoSource(name, meta) {
-    const isCustom = !!name;
-    btnLocalVideo.textContent = isCustom ? `视频：${name}` : '切换本地视频…';
-    btnLocalVideo.title = isCustom ? `当前视频：${name} · 点击更换` : '选择一个本地视频文件作为投影画面源';
+  /** 底部「当前通道视频 / 恢复默认 / 全部还原」随当前通道状态刷新 */
+  function syncSourceBar() {
+    const cur = sources.get(activeId) || null;
+    const isCustom = !!(cur && cur.name);
+    btnLocalVideo.textContent = isCustom ? `视频：${cur.name}` : '当前通道视频…';
+    btnLocalVideo.title = isCustom
+      ? `当前通道视频：${cur.name} · 点击更换（只影响 ${cur.short}）`
+      : '为当前选中通道选择本地视频文件';
     btnLocalVideo.classList.toggle('primary', isCustom);
     btnResetVideo.hidden = !isCustom;
-    if (meta) $('feedMeta').textContent = meta;
+    let anyCustom = false;
+    for (const v of sources.values()) if (v && v.name) { anyCustom = true; break; }
+    btnResetAll.hidden = !anyCustom;
+    if (isCustom && cur.meta) $('feedMeta').textContent = cur.meta;
+  }
+
+  /**
+   * 更新某一路的视频源状态
+   * @param {string} id 通道 id
+   * @param {string|null} name 自定义文件名；null 表示已恢复默认
+   * @param {string} [meta] 视频面板上显示的规格文案
+   */
+  function setChannelSource(id, name, meta) {
+    const it = items.get(id);
+    if (!it) return;
+    sources.set(id, name ? { name, meta: meta || '', short: it.channel.short } : null);
+    it.src.classList.toggle('on', !!name);
+    it.src.title = name
+      ? `${it.channel.short} · 当前视频：${name}（点击更换）`
+      : `${it.channel.short} · 为此路选择本地视频`;
+    if (id === activeId) {
+      if (!name) {
+        const ch = it.channel;
+        $('feedMeta').textContent = `${ch.res} · ${ch.codec} · ${ch.fps}fps`;
+      }
+      syncSourceBar();
+    } else {
+      let anyCustom = false;
+      for (const v of sources.values()) if (v && v.name) { anyCustom = true; break; }
+      btnResetAll.hidden = !anyCustom;
+    }
   }
 
   let toastTimer = 0;
@@ -214,7 +274,8 @@ export function createUI(handlers) {
   }
 
   return {
-    setActiveChannel, setProjectionState, setVideoSource, drawFeed, drawThumb, toast,
+    setActiveChannel, setProjectionState, setChannelSource, pickVideo,
+    drawFeed, drawThumb, toast,
     setChannelProj, refreshProjState, setProjCount,
     setStats, setLoader, finishLoading, setReticle, feedWrap,
   };

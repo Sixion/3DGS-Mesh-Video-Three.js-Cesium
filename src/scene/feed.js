@@ -50,7 +50,10 @@ export class SyntheticFeed {
     this.world = world; // { proxies, people, lion, trees }
     this.w = 640;
     this.h = 360;
-    this.crop = VIDEO_CROPS[(opts.cropIndex || 0) % VIDEO_CROPS.length];
+    // baseCrop = 默认演示视频的取景窗口；换成自定义视频时改为完整画幅，
+    // 恢复默认时再还原回这个值（见 main.js / resetChannelVideo）。
+    this.baseCrop = VIDEO_CROPS[(opts.cropIndex || 0) % VIDEO_CROPS.length];
+    this.crop = this.baseCrop;
     this.canvas = cv(this.w, this.h);
     this.g = this.canvas.getContext('2d', { alpha: false });
     this.texture = new THREE.CanvasTexture(this.canvas);

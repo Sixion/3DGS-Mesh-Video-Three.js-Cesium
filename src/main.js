@@ -49,8 +49,9 @@ const ui = createUI({
   onScale: (v) => { lion.setScale(v); tree.setScale(v); },
   onFly: () => selectChannel(selected.id, false),
   onProjection: (on) => { videoOn = on; },
-  onLocalVideo: (file) => loadLocalVideo(file),
-  onResetVideo: () => resetVideo(),
+  onLocalVideo: (file, id) => loadLocalVideo(file, id),
+  onResetVideo: (id) => resetChannelVideo(id),
+  onResetAllVideos: () => resetAllVideos(),
   onDragMode: (on) => setDragMode(on),
   onFeedClick: (nx, ny) => handleFeedClick(nx, ny),
 });
@@ -255,7 +256,6 @@ scene.add(layer.group);
 // 四路画面永远同步、看上去只像一路。这里按通道各建一个（默认同源，
 // 但按序号错开播放时间点，画面内容因此不同）。
 const DEFAULT_VIDEO_SRC = './assets/video.mp4';
-let currentObjectUrl = null;
 const channelVideos = new Map();
 
 function createChannelVideo(idx) {
@@ -273,56 +273,109 @@ function createChannelVideo(idx) {
   return v;
 }
 
-/* ------------------------------------------- 本地视频源切换 */
+/* ------------------------------------------- 本地视频源（每路独立） */
 // ObjectURL 只在浏览器本地引用文件，不上传、不落盘。
+// 每一路可以各挂一个文件：投影画面互不影响，也允许只有某几路换源。
+const FULL_CROP = { x: 0, y: 0, w: 1, h: 1 };
+const channelSources = new Map(); // id -> { url, name }
+// 每次换源递增：旧源迟到的 loadedmetadata / error 回调据此作废，
+// 避免连续快速换两次文件时被前一次的加载结果覆盖文件名。
+const srcToken = new Map();
 
-function applyVideoSrc(src) {
-  for (const v of channelVideos.values()) {
-    v.src = src;
-    v.load();
-    v.play().catch(() => {});
-  }
+function bumpToken(id) {
+  const t = (srcToken.get(id) || 0) + 1;
+  srcToken.set(id, t);
+  return t;
 }
 
-function loadLocalVideo(file) {
-  if (!file) return;
+function applyChannelSrc(id, src) {
+  const v = channelVideos.get(id);
+  if (!v) return;
+  v.src = src;
+  v.load();
+  v.play().catch(() => {});
+}
+
+function channelShort(id) {
+  const ch = channels.find((c) => c.id === id);
+  return ch ? ch.short : id;
+}
+
+function loadLocalVideo(file, id) {
+  const chId = id || selected.id;
+  const v = channelVideos.get(chId);
+  if (!file || !v) return;
   if (file.type && !file.type.startsWith('video/')) {
     ui.toast('请选择视频文件（mp4 / webm / mov 等）');
     return;
   }
-  const url = URL.createObjectURL(file);
-  const prev = currentObjectUrl;
-  currentObjectUrl = url;
-  applyVideoSrc(url);
-  // 释放上一次的 ObjectURL，避免大文件占用的内存无法回收
-  if (prev) URL.revokeObjectURL(prev);
 
-  const probe = channelVideos.values().next().value;
-  const resetMeta = () => {
-    const w = probe ? probe.videoWidth : 0;
-    const h = probe ? probe.videoHeight : 0;
-    ui.setVideoSource(file.name, w && h ? `${w}×${h} · 本地文件 · ${file.name}` : `本地文件 · ${file.name}`);
+  const url = URL.createObjectURL(file);
+  const prev = channelSources.get(chId);
+  const token = bumpToken(chId);
+  channelSources.set(chId, { url, name: file.name });
+  applyChannelSrc(chId, url);
+  // 只释放这一路自己的旧 ObjectURL，其它通道的自定义视频继续可用
+  if (prev) URL.revokeObjectURL(prev.url);
+
+  // 自定义视频按完整画幅铺满：默认视频才用取景窗口区分四路，
+  // 用户自己准备的文件不该被裁掉一块。
+  const feed = feeds.get(chId);
+  if (feed) feed.crop = FULL_CROP;
+
+  const stillCurrent = () => srcToken.get(chId) === token;
+  const setMeta = () => {
+    if (!stillCurrent()) return;
+    const w = v.videoWidth;
+    const h = v.videoHeight;
+    ui.setChannelSource(chId, file.name, w && h ? `${w}×${h} · 本地文件 · ${file.name}` : `本地文件 · ${file.name}`);
   };
-  if (probe) {
-    probe.addEventListener('loadedmetadata', resetMeta, { once: true });
-    // 若浏览器解码失败（格式不受支持），给明确提示而不是黑屏
-    probe.addEventListener('error', () => {
-      ui.toast('无法解码该视频，请换用 H.264/MP4 等常见格式', 3200);
-      resetVideo();
-    }, { once: true });
-  }
-  ui.setVideoSource(file.name, `本地文件 · ${file.name}`);
-  ui.toast(`已接入本地视频：${file.name}`);
+  v.addEventListener('loadedmetadata', setMeta, { once: true });
+  // 若浏览器解码失败（格式不受支持），只回退这一路，并给明确提示而不是黑屏
+  v.addEventListener('error', () => {
+    if (!stillCurrent()) return;
+    ui.toast(`${channelShort(chId)} 无法解码该视频，已回退默认源（请换用 H.264/MP4 等常见格式）`, 3600);
+    resetChannelVideo(chId);
+  }, { once: true });
+
+  ui.setChannelSource(chId, file.name, `本地文件 · ${file.name}`);
+  ui.toast(`已为 ${channelShort(chId)} 接入本地视频：${file.name}`);
 }
 
-function resetVideo() {
-  if (currentObjectUrl) {
-    URL.revokeObjectURL(currentObjectUrl);
-    currentObjectUrl = null;
+/** 恢复某一路的默认演示视频 */
+function resetChannelVideo(id) {
+  const chId = id || selected.id;
+  bumpToken(chId); // 该路正在加载中的自定义源回调作废
+  const prev = channelSources.get(chId);
+  if (prev) {
+    URL.revokeObjectURL(prev.url);
+    channelSources.delete(chId);
   }
-  applyVideoSrc(DEFAULT_VIDEO_SRC);
-  ui.setVideoSource(null);
-  ui.toast('已恢复默认演示视频');
+  applyChannelSrc(chId, DEFAULT_VIDEO_SRC);
+  const feed = feeds.get(chId);
+  if (feed) feed.crop = feed.baseCrop; // 恢复该路原来的取景窗口
+  ui.setChannelSource(chId, null);
+  ui.toast(`${channelShort(chId)} 已恢复默认演示视频`);
+}
+
+/** 恢复全部通道的默认视频 */
+function resetAllVideos() {
+  let n = 0;
+  for (const ch of channels) {
+    if (!channelSources.has(ch.id)) continue;
+    bumpToken(ch.id);
+    const prev = channelSources.get(ch.id);
+    if (prev) {
+      URL.revokeObjectURL(prev.url);
+      channelSources.delete(ch.id);
+    }
+    applyChannelSrc(ch.id, DEFAULT_VIDEO_SRC);
+    const feed = feeds.get(ch.id);
+    if (feed) feed.crop = feed.baseCrop;
+    ui.setChannelSource(ch.id, null);
+    n++;
+  }
+  ui.toast(n ? `已还原 ${n} 路自定义视频` : '当前没有自定义视频');
 }
 
 const feeds = new Map();
@@ -891,7 +944,8 @@ requestAnimationFrame(frame);
 window.__demo = {
   viewer, scene, camera, channels, lion, tree, site, selectChannel, flyToView, flyToPose, setPose,
   splatDepth, compositor, feeds, layer, ui, sun, renderer, THREE, spark, marker, splatGroup,
-  shadows, projSet, toggleProjChannel, setOnlyProjChannel, channelVideos,
+  shadows, projSet, toggleProjChannel, setOnlyProjChannel, channelVideos, channelSources,
+  loadLocalVideo, resetChannelVideo, resetAllVideos,
   get projectionShadow() { return shadows.get(selected.id) || null; },
   dragProxy,
   pick: handleScenePick, ray: _ray,

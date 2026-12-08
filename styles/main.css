@@ -213,6 +213,18 @@ input[type=range]::-webkit-slider-thumb{
 .chan-proj.on{border-color:rgba(87,227,205,.85);box-shadow:0 0 7px rgba(87,227,205,.35);}
 .chan-proj.on::after{background:#57e3cd;}
 
+/* 通道自己的本地视频源按钮：点亮表示这一路用了自定义视频 */
+.chan-src{
+  width:17px;height:15px;flex:0 0 auto;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+  border:1px solid rgba(130,160,165,.38);border-radius:2px;
+  color:rgba(160,190,195,.7);background:transparent;
+  transition:border-color .15s,color .15s,background .15s,box-shadow .15s;
+}
+.chan-src svg{width:9px;height:9px;display:block;}
+.chan-src:hover{border-color:rgba(87,227,205,.7);color:#d9fff8;background:rgba(87,227,205,.08);}
+.chan-src.on{border-color:rgba(87,227,205,.85);color:#57e3cd;background:rgba(87,227,205,.15);box-shadow:0 0 7px rgba(87,227,205,.3);}
+
 .multi-actions{padding-top:8px;}
 .multi-actions .btn{font-size:10.5px;letter-spacing:.04em;padding:7px 0;}
 
@@ -228,6 +240,8 @@ input[type=range]::-webkit-slider-thumb{
 .btn.off{color:var(--dim-2);border-color:var(--line);background:transparent;}
 .source-actions{padding-top:7px;}
 .source-actions .btn{font-size:10.5px;letter-spacing:.04em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:7px 8px;}
+.source-actions #btnLocalVideo{flex:1.7;}
+.source-actions #btnResetVideo,.source-actions #btnResetAll{flex:0 0 auto;min-width:56px;}
 
 /* ---------- hint bar ---------- */
 .hintbar{
