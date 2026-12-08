@@ -222,7 +222,7 @@ if (!USE_SPARK || !lion) {
 /* --------------------------------------- 3DGS 深度代理（投影遮挡用） */
 // 后台加载，不阻塞首屏；就绪前投影回落到几何深度（不影响其它功能）。
 // 延后到首屏渲染之后再拉，避免和视频抢带宽把监控面板拖成黑屏。
-// depth: 'auto' 时直接从 .splat 抽样生成（换模型不用再单独配 depth.bin），
+// depth: 'auto' 时直接从 .splat 抽样生成（与模型同源，不用再单独配 depth.bin），
 // 只读文件前 1/stride 的字节（服务器支持 Range 时），见 SplatDepth.fromSplat。
 let splatDepth = null;
 if (lion && lion.mesh && SPLAT.depth) {

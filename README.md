@@ -40,7 +40,6 @@ node tools/serve-range.mjs
 | `src/`、`styles/`、`index.html`、`tools/` | ✅ | 全部源码与转换脚本 |
 | `vendor/`（Cesium / three / Spark） | ✅ | 28 MB，保证 clone 下来即可运行 |
 | `assets/model.splat` | ✅ | 59 MB，1,933,549 个高斯的最终渲染资产 |
-| `assets/depth.bin` | ✅ | 9.8 MB，旧的离线深度代理；默认已改为从 `.splat` 自动抽样，不再依赖它 |
 | `assets/video.mp4` | ✅ | 1.8 MB 演示视频 |
 | `screenshots/` | ✅ | 说明文档引用 |
 | `2c11a903.ply` | ❌ | 439 MB，超出 GitHub 单文件限制；需自备 |
@@ -75,8 +74,9 @@ node tools/convert_ply.mjs 2c11a903.ply 1947063 3.4 "0,0,-1.5707963"
 node tools/convert_splat.mjs assets/gauss.bin assets/model.splat
 ```
 
-同一条命令还会顺手输出 `assets/depth.bin`（16 B/点，按 1/3 抽样）。它**不再必需**：
-运行时会直接从 `.splat` 抽样生成深度代理（见下），避免了"模型换了、depth.bin 忘了换"的错配。
+这条命令**只产出 `.splat`**。深度代理（投影遮挡用）运行时直接从 `.splat` 抽样，
+不再需要单独的离线文件，也就没有"模型换了、depth.bin 忘了换"的问题。
+确实需要预生成时加 `--depth`，产物为同目录下的 `<同名>.depth.bin`（16 B/点，按 1/3 抽样）。
 
 - **坐标**：三轴直方图判断原始“上”为 `-x`（地面点堆在 x 最大处），绕 Z 轴 -90° 转正后落地、按高度归一化到 3.4 m。
 - **四元数**：PLY 是 `(w,x,y,z)`，three / .splat 是 `(x,y,z,w)`；顺序错了会得到针状伪影。
@@ -89,7 +89,7 @@ node tools/convert_splat.mjs assets/gauss.bin assets/model.splat
 
 > 换成别的 3DGS 模型只要两步：按上面的命令重新生成 `model.splat`，再到
 > `src/config/scene.js` 的 `splats` 里改 `url / position / rotationY / scale`。
-> 深度代理（投影遮挡用）默认从 `.splat` 自动抽样，**不用再单独生成 `depth.bin`**。
+> 深度代理（投影遮挡用）直接从 `.splat` 自动抽样，**不需要单独的 `depth.bin`**。
 
 #### 为什么换成 Spark
 
@@ -119,8 +119,8 @@ Spark 是「逐点 alpha 累积 → 全屏合成」的路径，**从不向主深
 - 合成时取 `min(几何深度, 点云深度)` 重建世界点，点云像素于是用**自己的表面深度**求 UV；
 - 图层开关关闭 3DGS 时自动停用这张贴图。
 
-这样换 3DGS 模型时不会出现"忘了同步 depth.bin"的错配。
-`assets/depth.bin` 是早先的离线产物，只有把 `splats.depth` 显式写成该路径时才会用到。
+深度代理与模型同源，换 3DGS 模型时不会出现"忘了同步 depth.bin"的问题。
+`splats.depth` 仍可显式写成某个 `.bin` 路径（自己用 `--depth` 预生成的），默认 `'auto'`。
 
 同时把 `SparkRenderer` 的 `depthWrite` 关掉：它的最终产物是一张全屏 quad，
 开深度写入只会把 quad 自己的 z 塞进深度纹理，反而污染主深度。

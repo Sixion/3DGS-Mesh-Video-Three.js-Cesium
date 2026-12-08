@@ -4,12 +4,19 @@
  *
  * 供 Spark（@sparkjsdev/spark）等标准 3DGS 渲染器直接加载。
  *
- * 用法：node tools/convert_splat.mjs [输入] [输出]
+ * 用法：node tools/convert_splat.mjs [输入] [输出] [--depth]
+ *
+ * 深度代理（投影遮挡用）默认**不生成**：运行时 SplatDepth 直接从 .splat 抽样，
+ * 少一个文件就不会出现「模型换了、depth.bin 忘了换」的错配。
+ * 只有服务器不支持 HTTP Range、又不想整包下载 .splat 时才需要 `--depth` 预生成。
  */
 import fs from 'node:fs';
+import path from 'node:path';
 
-const src = process.argv[2] || 'assets/gauss.bin';
-const dst = process.argv[3] || 'assets/model.splat';
+const wantDepth = process.argv.includes('--depth');
+const args = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+const src = args[0] || 'assets/gauss.bin';
+const dst = args[1] || 'assets/model.splat';
 
 const buf = fs.readFileSync(src);
 const n = Math.floor(buf.length / 32);
@@ -79,25 +86,33 @@ const mb = (out.length / 1048576).toFixed(1);
 console.log(`wrote ${dst}  ${m}/${n} splats  ${mb} MB  (dropped ${n - m} oversized)`);
 
 /* ---------------------------------------------------------------
- * 深度代理（depth.bin）：只保留点中心与半径，供视频投影做遮挡。
- * 16 B/点（pos f32×3 + radius f32×1），按 stride 抽样，体积约为 .splat 的 1/6。
- * Spark 不写主深度，合成器需要这张图才能把投影贴合到点云表面。
+ * 深度代理（可选，--depth）：只保留点中心与半径，供视频投影做遮挡。
+ * 16 B/点（pos f32×3 + radius f32×1），按 stride 抽样。
+ * 注意：运行时默认已从 .splat 自动抽样，这里只是「无 Range 环境」的预生成备选。
+ * 输出名由 .splat 的文件名派生（xxx.splat → xxx.depth.bin），
+ * 不能用字面量替换 —— 输出名不叫 model.splat 时会把 .splat 覆盖掉。
  * --------------------------------------------------------------- */
-const DEPTH_STRIDE = 3;
-const dCount = Math.floor(m / DEPTH_STRIDE);
-const depth = Buffer.allocUnsafe(dCount * 16);
-const dPos = new Float32Array(depth.buffer, depth.byteOffset, dCount * 3);
-const dRad = new Float32Array(depth.buffer, depth.byteOffset + dCount * 12, dCount);
-const expand = Math.sqrt(DEPTH_STRIDE);
+if (wantDepth) {
+  const DEPTH_STRIDE = 3;
+  const dCount = Math.floor(m / DEPTH_STRIDE);
+  const depth = Buffer.allocUnsafe(dCount * 16);
+  const dPos = new Float32Array(depth.buffer, depth.byteOffset, dCount * 3);
+  const dRad = new Float32Array(depth.buffer, depth.byteOffset + dCount * 12, dCount);
+  const expand = Math.sqrt(DEPTH_STRIDE);
 
-for (let k = 0; k < dCount; k++) {
-  const s = k * DEPTH_STRIDE;
-  dPos[k * 3] = f32[s * 8];
-  dPos[k * 3 + 1] = f32[s * 8 + 1];
-  dPos[k * 3 + 2] = f32[s * 8 + 2];
-  dRad[k] = Math.max(f32[s * 8 + 3], f32[s * 8 + 4], f32[s * 8 + 5]) * expand;
+  for (let k = 0; k < dCount; k++) {
+    const s = k * DEPTH_STRIDE;
+    dPos[k * 3] = f32[s * 8];
+    dPos[k * 3 + 1] = f32[s * 8 + 1];
+    dPos[k * 3 + 2] = f32[s * 8 + 2];
+    dRad[k] = Math.max(f32[s * 8 + 3], f32[s * 8 + 4], f32[s * 8 + 5]) * expand;
+  }
+
+  const parsed = path.parse(dst);
+  const depthDst = path.join(parsed.dir, `${parsed.name}.depth.bin`);
+  if (path.resolve(depthDst) === path.resolve(dst)) throw new Error('深度代理输出名与 .splat 相同，拒绝写入');
+  fs.writeFileSync(depthDst, depth);
+  console.log(`wrote ${depthDst}  ${dCount} points  ${(depth.length / 1048576).toFixed(1)} MB  (1/${DEPTH_STRIDE})`);
+} else {
+  console.log('未生成 depth.bin（运行时默认从 .splat 自动抽样；确实需要请加 --depth）');
 }
-
-const depthDst = dst.replace(/model\.splat$/, 'depth.bin');
-fs.writeFileSync(depthDst, depth);
-console.log(`wrote ${depthDst}  ${dCount} points  ${(depth.length / 1048576).toFixed(1)} MB  (1/${DEPTH_STRIDE})`);
