@@ -10,6 +10,23 @@ export const SCENE = {
   // 换场地就改这里（平遥古城）
   origin: { lon: 112.17553, lat: 37.20048, height: 0 },
 
+  /* ------------------------------------------------ 影像底图（无高程） */
+  // 只铺影像，不引入地形高程：地面仍是 y=0 的平面，三维物体落位不受影响。
+  // 天地图影像为 CGCS2000 基准，与本项目的经纬度原点同一基准，
+  // 不需要额外做坐标转换（与 WGS84 的差异在厘米级）。
+  //
+  // 申请 tk：https://console.tianditu.gov.cn （个人开发者即可，免费额度够用）
+  // 填法优先级：地址栏 ?tk=xxx  >  localStorage['tdt-tk']  >  这里的 key
+  imagery: {
+    provider: 'tianditu', // 'tianditu' | 'url' | 'none'
+    key: '',              // ← 把天地图 tk 填在这里（或地址栏加 ?tk=xxx 临时试）
+    layer: 'img',         // img 卫星影像 / vec 矢量底图 / ter 地形晕渲
+    scheme: 'w',          // 'w' = Web 墨卡托瓦片(_w，推荐) / 'c' = 经纬度瓦片(_c)
+    annotation: true,     // 叠加中文注记（cia），关掉只剩纯影像
+    maximumLevel: 18,
+    url: '',              // provider: 'url' 时用自定义瓦片模板，含 {z} {x} {y}
+  },
+
   /* ------------------------------------------------ 视频源 */
   video: {
     // 投影默认画面；每一路都可以在界面里单独换成本地文件

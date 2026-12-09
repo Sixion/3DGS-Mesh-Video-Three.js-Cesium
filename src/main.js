@@ -3,7 +3,7 @@
  * Cesium（地理场景 / 相机） + three.js（3DGS + Mesh + 视频投影）
  */
 import * as THREE from 'three';
-import { createViewer, syncCamera, flyToPose, setPose } from './cesium.js';
+import { createViewer, syncCamera, flyToPose, setPose, applyImagery } from './cesium.js';
 import { ecefHeightAboveOrigin } from './geo.js';
 import { buildSite, updatePeople } from './scene/site.js';
 import { loadExternalMesh } from './scene/loadMesh.js';
@@ -62,6 +62,24 @@ await wait();
 
 /* =========================================================== 基础环境 */
 const viewer = createViewer(document.getElementById('cesium'));
+
+/* 影像底图：只铺影像、不加地形高程，地面仍是 y=0 的平面。
+   缺 key 时保持纯色地面，不影响任何三维链路。 */
+const imagery = applyImagery(viewer, SCENE.imagery);
+if (imagery.ok) {
+  console.info(`[影像底图] ${imagery.source} · ${imagery.layers.length} 层`);
+  const credit = document.getElementById('basemapCredit');
+  if (credit) credit.hidden = false;
+} else if (SCENE.imagery.provider !== 'none') {
+  const tgBasemap = document.getElementById('tg-basemap');
+  if (tgBasemap) {
+    tgBasemap.checked = false;
+    tgBasemap.disabled = true;
+    const lbl = tgBasemap.closest('label');
+    if (lbl) lbl.title = `底图未启用：${imagery.reason}（在 src/config/scene.js 填 tk，或地址栏加 ?tk=）`;
+  }
+  ui.toast(`底图未启用：${imagery.reason}`, 3600);
+}
 
 const renderer = new THREE.WebGLRenderer({
   canvas: overlay,
@@ -591,6 +609,8 @@ function setLayer(key, on) {
       m.group.visible = on && (m.group.userData.config?.enabled !== false);
     }
   }
+  // 底图只切 Cesium 的影像层，three 侧不受影响
+  if (key === 'basemap') for (const l of imagery.layers) l.show = on;
 }
 
 function projectToChannel(p, ch) {
@@ -959,7 +979,7 @@ window.__demo = {
   viewer, scene, camera, channels, lion, tree, site, selectChannel, flyToView, flyToPose, setPose,
   get splatDepth() { return splatDepth; },
   compositor, feeds, layer, ui, sun, renderer, THREE, spark, marker, splatGroup,
-  SCENE, externalMeshes,
+  SCENE, externalMeshes, imagery,
   shadows, projSet, toggleProjChannel, setOnlyProjChannel, channelVideos, channelSources,
   loadLocalVideo, resetChannelVideo, resetAllVideos,
   get projectionShadow() { return shadows.get(selected.id) || null; },
