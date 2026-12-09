@@ -110,7 +110,14 @@ export function applyImagery(viewer, cfg = {}) {
   try {
     if (kind === 'tianditu') {
       const layer = cfg.layer || 'img';
-      info.layers.push(viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider(opts(tdt(layer)))));
+      const img = viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider(opts(tdt(layer))));
+      // 瓦片本身偏暗时靠图层调色补偿，注记层不参与，免得过曝
+      const t = cfg.tint || {};
+      if (typeof t.brightness === 'number') img.brightness = t.brightness;
+      if (typeof t.contrast === 'number') img.contrast = t.contrast;
+      if (typeof t.saturation === 'number') img.saturation = t.saturation;
+      if (typeof t.gamma === 'number') img.gamma = t.gamma;
+      info.layers.push(img);
       if (cfg.annotation) {
         info.layers.push(viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider(opts(tdt('cia')))));
       }

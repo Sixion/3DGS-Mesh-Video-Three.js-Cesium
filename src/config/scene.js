@@ -24,6 +24,9 @@ export const SCENE = {
     scheme: 'w',          // 'w' = Web 墨卡托瓦片(_w，推荐) / 'c' = 经纬度瓦片(_c)
     annotation: true,     // 叠加中文注记（cia），关掉只剩纯影像
     maximumLevel: 18,
+    // 影像调色（只作用于影像层，不影响注记）。
+    // 天地图 img 在平遥一带的瓦片本身偏暗（灰蓝色调），不提亮会像阴天。
+    tint: { brightness: 1.5, contrast: 1.1, saturation: 1.12, gamma: 1.0 },
     url: '',              // provider: 'url' 时用自定义瓦片模板，含 {z} {x} {y}
   },
 

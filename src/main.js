@@ -611,6 +611,12 @@ function setLayer(key, on) {
   }
   // 底图只切 Cesium 的影像层，three 侧不受影响
   if (key === 'basemap') for (const l of imagery.layers) l.show = on;
+  // 场地铺装：石板广场 + 外围渐隐大地。两者都会盖住影像，关掉才能露出航拍。
+  // 只切 visible、不删几何，随时可逆；投影遮挡不依赖它们（阴影图按需重画）。
+  if (key === 'paving') {
+    site.plaza.visible = on;
+    site.outer.visible = on;
+  }
 }
 
 function projectToChannel(p, ch) {

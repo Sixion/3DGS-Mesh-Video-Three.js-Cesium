@@ -42,6 +42,7 @@ export function createUI(handlers) {
   /* ---------------- 图层开关 ---------------- */
   const toggles = {
     'tg-basemap': (v) => handlers.onLayer('basemap', v),
+    'tg-paving': (v) => handlers.onLayer('paving', v),
     'tg-mesh': (v) => handlers.onLayer('mesh', v),
     'tg-splats': (v) => handlers.onLayer('splats', v),
     'tg-video': (v) => handlers.onLayer('video', v),
