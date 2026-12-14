@@ -32,7 +32,6 @@ body{
 #cesium{position:absolute;inset:0;}
 #cesium .cesium-viewer, #cesium .cesium-widget, #cesium canvas{width:100%;height:100%;}
 #cesium .cesium-viewer-bottom{left:auto;right:12px;bottom:6px;opacity:.28;transform:scale(.86);transform-origin:right bottom;}
-#overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
 .scene-shade{
   position:absolute;inset:0;pointer-events:none;
   background:

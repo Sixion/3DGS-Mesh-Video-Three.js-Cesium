@@ -1,0 +1,88 @@
+{
+  "origin": {
+    "lon": 112.17553,
+    "lat": 37.20048,
+    "height": 0
+  },
+  "camera": {
+    "pos": [
+      18,
+      7,
+      27
+    ],
+    "target": [
+      -8,
+      2.8,
+      5
+    ]
+  },
+  "scene": {
+    "splat": {
+      "url": "../assets/model.splat",
+      "position": [
+        -11.5,
+        0.04,
+        8
+      ],
+      "rotationY": 0,
+      "scale": 0.82,
+      "depth": "auto",
+      "depthStride": 3
+    },
+    "meshes": [
+      {
+        "id": "screen-wall",
+        "url": "../assets/mesh/demo.glb",
+        "targetHeight": 3.2,
+        "position": [
+          -4.0,
+          0,
+          2
+        ],
+        "rotationY": 0
+      }
+    ],
+    "projectors": [
+      {
+        "id": "cam-a",
+        "label": "CAM-A",
+        "name": "广场全景",
+        "color": "#57e3cd",
+        "pos": [
+          19.5,
+          8.4,
+          18
+        ],
+        "target": [
+          -2,
+          4.2,
+          -6
+        ],
+        "fovH": 62,
+        "far": 80,
+        "opacity": 0.55,
+        "src": "../assets/video.mp4"
+      },
+      {
+        "id": "cam-b",
+        "label": "CAM-B",
+        "name": "牌楼正面",
+        "color": "#ffb257",
+        "pos": [
+          0.5,
+          5.2,
+          13.5
+        ],
+        "target": [
+          0,
+          4.6,
+          27
+        ],
+        "fovH": 66,
+        "far": 50,
+        "opacity": 0.55,
+        "src": "../assets/video.mp4"
+      }
+    ]
+  }
+}

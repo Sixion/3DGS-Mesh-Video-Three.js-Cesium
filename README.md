@@ -22,7 +22,8 @@
 git clone https://github.com/Sixion/3DGS-Mesh-Video-Three.js-Cesium.git
 cd 3DGS-Mesh-Video-Three.js-Cesium
 python -m http.server 8080     # Windows 也可双击 start.bat
-# 浏览器打开 http://127.0.0.1:8080/index.html
+# 完整演示：http://127.0.0.1:8080/index.html
+# 接入示例：http://127.0.0.1:8080/examples/host-cesium.html
 ```
 
 必须通过 HTTP 访问（Cesium 的 Worker/Assets 与 ES Module 都不支持 `file://`）。
@@ -177,6 +178,9 @@ Spark 是「逐点 alpha 累积 → 全屏合成」的路径，**从不向主深
 程序化建筑群（`src/scene/site.js`）仍是代码生成、不在配置里；它接受 `gsPos / treeAt`，
 用于把 3DGS 范围框与监控画面代理对齐。
 
+> 想把「配置驱动」用到别的项目里：`src/plugin/scene.js` 的 `buildScene(overlay, config)` 吃一份
+> 结构相同的 JSON（见 `examples/scene.json`），加载地面 / 3DGS / GLB / 投影机，不需要写业务代码。
+
 ## 1.3 影像底图（无高程）
 
 只铺影像，**不引入地形高程**：`terrainProvider` 仍是 `EllipsoidTerrainProvider`，
@@ -251,28 +255,71 @@ three.js 叠加层（透明 canvas，与 Cesium 逐像素对齐）
 | 多路同时投影 | 合成器逐路做一趟全屏 pass（世界颜色经两张 RT ping-pong 接力），每路带自己的 `P·V` 与自己的投影机深度图；因此叠加后每一路的贴合与遮挡互不干扰 |
 | 多路视频源 | 每个通道各持一个 `<video>`；静态服务器不支持 Range 时浏览器不可 seek，所以演示里用「同一帧取不同窗口」区分四路取景（`feed.js` 的 `VIDEO_CROPS`） |
 
+### 分层：引擎 / 内容 分开
+
+```
+宿主 Cesium 项目（viewer、影像、地形、相机、自己的 UI 与业务）
+        │  只传一个 viewer + 一个经纬度原点
+        ▼
+src/plugin/  ── 引擎，不含任何业务与 UI
+        ├─ Overlay        透明画布 / 相机跟随 / 帧驱动 / 合成 / 拾取
+        ├─ Projector      投影机（相机 + 画面 + 遮挡深度图 + 视锥）
+        └─ addSplat / addMesh / buildScene   三类内容
+        ▲
+        │  这片街区的内容全在 demo 侧
+src/main.js + src/scene/*   建筑、通道、监控画面、面板、拖动编辑
+```
+
+引擎这一层没有任何 `main.js` 的东西：不知道有"平遥"、不知道有 4 路通道、也不含 UI。
+所以它可以整目录拷到别的项目里，用一个原生 `Cesium.Viewer` 就能跑起来 ——
+见 `examples/host-cesium.html`（[`src/plugin/README.md`](src/plugin/README.md) 有完整 API）：
+
+```bash
+python -m http.server 8080
+# http://127.0.0.1:8080/examples/host-cesium.html
+```
+
+![接入示例](screenshots/16-接入示例-原生Cesium.png)
+
+这一页面对 Cesium 侧**一行代码都没改**：控件是 Cesium 默认的、影像是 Cesium 的本地世界底图，
+插件只是在 `viewer.container` 里叠了一张透明 canvas，把相机每帧同步过来。
+3DGS、GLB、两路视频投影全部来自 `examples/scene.json` 这份配置。
+
+---
+
 ### 目录
 
 ```
-index.html            界面结构 / importmap
-styles/main.css       深色玻璃拟态 UI
+index.html              界面结构 / importmap
+styles/main.css         深色玻璃拟态 UI
+examples/               ★ 接入示例：原生 Cesium viewer + 插件（不碰宿主代码）
+  host-cesium.html      这一页只做了三件事：建 viewer、挂 Overlay、按 JSON 建场
+  scene.json            声明式配置：原点 / 3DGS / GLB / 两路投影机
 src/
-  main.js             编排：渲染循环、交互、联动
-  config/scene.js     ★ 场景配置：原点 / 视频 / 3DGS / Mesh 列表 / 古树
-  config/channels.js  ★ 4 路相机位姿（决定视频投到哪一面）
-  cesium.js           Cesium 场景与相机同步、飞行
-  geo.js              ECEF ↔ ENU(three) 坐标
-  textures.js         程序化贴图（石板 / 青砖 / 木格栅 / 瓦垄 / 匾额 / 图标）
-  ui.js               面板、通道列表、缩略图、时钟
-  scene/site.js       楼阁 / 牌楼 / 店铺 / 城墙 / 树 / 行人（并产出监控画面用的代理体积）
-  scene/splats.js     3DGS 渲染器（回退用）+ SDF 采样生成点云
-  render/splatDepth.js      点云深度代理：投影按点云表面贴合（可从 .splat 自动抽样）
-  render/projectionShadow.js 投影机视角深度图：点云/建筑挡住投向背后的光
-  scene/channels.js   4 路监控通道、视锥、图标
-  scene/feed.js       按通道位姿实时绘制"监控画面"（与三维场景共用几何，投影后自然对齐）
-  render/composite.js RT + 深度重建 + 视频融合合成
-assets/               gauss.bin（1.4M 高斯，44.8MB）/ gauss.json / video.mp4
-tools/convert_ply.mjs PLY → 紧凑二进制转换（含坐标转正、归一化、量化）
+  plugin/               ★ 引擎（可整目录拷到别的 Cesium 项目，见 plugin/README.md）
+    overlay.js           叠加层：画布、相机跟随、帧驱动、内容注册、合成、拾取
+    projector.js         投影机：相机 + 画面纹理 + 投影机深度图 + 视锥/图标
+    splat.js             3DGS 内容（Spark）+ 深度代理延后加载
+    mesh.js              glTF/GLB 加载与归一化
+    scene.js             声明式建场：一份 JSON → 地面/3DGS/模型/投影机
+    compositor.js        RT + 深度重建 + 多路视频融合
+    projectionShadow.js  投影机视角深度图：谁挡住了光
+    splatDepth.js        3DGS 表面深度（点云不写主深度缓冲）
+    geo.js               ECEF ↔ 局部 ENU
+    imagery.js           影像底图（只铺影像、不加高程）
+    icon.js              投影机图标（canvas 生成）
+  main.js               演示内容：这片街区的建筑、4 路通道、监控画面、面板、拖动编辑
+  config/scene.js       ★ 场景配置：原点 / 视频 / 3DGS / Mesh 列表 / 古树
+  config/channels.js    ★ 4 路相机位姿（决定视频投到哪一面）
+  cesium.js             Cesium viewer 初始化（地理场景那一半）
+  textures.js           程序化贴图（石板 / 青砖 / 木格栅 / 瓦垄 / 匾额）
+  ui.js                 面板、通道列表、缩略图、时钟
+  scene/site.js         楼阁 / 牌楼 / 店铺 / 城墙 / 树 / 行人（并产出监控画面用的代理体积）
+  scene/splats.js       3DGS 渲染器（Spark 回退用）+ SDF 采样生成点云
+  scene/channels.js     通道数据（位姿 / 视场角 / 画面元信息）
+  scene/feed.js         按通道位姿实时绘制"监控画面"（与三维场景共用几何，投影后自然对齐）
+assets/                 model.splat（1.9M 高斯）/ video.mp4 / mesh/demo.glb
+tools/                  PLY/SPLAT 转换、探测、截图等脚本
 ```
 
 ---
@@ -357,6 +404,9 @@ meshes: [
 
 ## 5. 已知限制
 
+- **3DGS 深度代理一个场景只能有一份**：`Overlay` 取第一个带深度代理的点云出图，多份点云共用一张
+  深度图会互相打架（显存也翻倍）。需要多份就把点云合并成一个 `.splat`。
+- **`depth:'auto'` 只认 `.splat`**（32 B/点定长记录）；`.ply` / `.spz` 需要显式给离线深度文件。
 - 叠加层整体绘制在 Cesium canvas 之上，因此当相机降到地平线以下或建筑被地形遮挡时，
   三维对象不会与 Cesium 地形做深度合成（本场景为平坦场地，已对相机高度做约束）。
 - 影像底图只加 `ImageryLayer`、不加地形高程（见 1.3）：地面是椭球面，

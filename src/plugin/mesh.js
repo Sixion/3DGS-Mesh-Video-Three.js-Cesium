@@ -14,7 +14,7 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { SHADOW_LAYER } from '../render/projectionShadow.js';
+import { SHADOW_LAYER } from './projectionShadow.js';
 
 /**
  * @param {string} url           模型地址（.glb 最佳；.gltf 需连同 .bin/贴图一起放置）

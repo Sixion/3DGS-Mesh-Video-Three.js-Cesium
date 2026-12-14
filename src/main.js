@@ -1,25 +1,24 @@
 /**
  * 古建街区 · 三维实景融合（演示场景，建筑为程序化生成）
- * Cesium（地理场景 / 相机） + three.js（3DGS + Mesh + 视频投影）
+ *
+ * 这一版的分工：
+ *   src/plugin/  —— 引擎：Cesium×three 叠加层、投影机、3DGS、GLB、深度遮挡
+ *   src/main.js  —— 内容与交互：这片街区的建筑、通道、监控画面、面板、拖动编辑
+ *
+ * 也就是说 main.js 现在是插件的「一个使用方」，把 src/plugin 整个目录
+ * 拷到别的 Cesium 项目里就能复用同一套融合能力（见 examples/host-cesium.html）。
  */
 import * as THREE from 'three';
-import { createViewer, syncCamera, flyToPose, setPose, applyImagery } from './cesium.js';
-import { ecefHeightAboveOrigin } from './geo.js';
+import { createViewer } from './cesium.js';
+import { Overlay, applyImagery } from './plugin/index.js';
 import { buildSite, updatePeople } from './scene/site.js';
-import { loadExternalMesh } from './scene/loadMesh.js';
-import { SplatField, makeLionSplats, makeTreeSplats } from './scene/splats.js';
-import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
-import { createChannels, updateChannelMatrices, buildChannelLayer } from './scene/channels.js';
+import { SplatField, makeTreeSplats, makeLionSplats } from './scene/splats.js';
+import { createChannels } from './scene/channels.js';
 import { SyntheticFeed } from './scene/feed.js';
-import { Compositor } from './render/composite.js';
-import { SplatDepth } from './render/splatDepth.js';
-import { ProjectionShadow, SHADOW_LAYER } from './render/projectionShadow.js';
 import { createUI } from './ui.js';
 import { envTexture } from './textures.js';
 import { SCENE } from './config/scene.js';
 
-const Cesium = window.Cesium;
-const overlay = document.getElementById('overlay');
 const wait = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 
 /* =========================================================== 通道定义 */
@@ -42,14 +41,21 @@ const ui = createUI({
   },
   onView: (k) => flyToView(k),
   onLayer: (key, on) => setLayer(key, on),
-  onOpacity: (v) => { opacity = v; },
+  onOpacity: (v) => {
+    opacity = v;
+    overlay.setProjectionOpacity(v);
+  },
   onDepth: (on) => {
     depthOn = on;
+    overlay.setDepthOcclusion(on);
     ui.toast(on ? '深度融合开启：按场景深度重建空间点，贴合表面' : '深度融合关闭：退化为屏幕空间叠加');
   },
-  onScale: (v) => { lion.setScale(v); tree.setScale(v); },
+  onScale: (v) => { lion?.setScale(v); tree.setScale(v); },
   onFly: () => selectChannel(selected.id, false),
-  onProjection: (on) => { videoOn = on; },
+  onProjection: (on) => {
+    videoOn = on;
+    overlay.setProjectionEnabled(on);
+  },
   onLocalVideo: (file, id) => loadLocalVideo(file, id),
   onResetVideo: (id) => resetChannelVideo(id),
   onResetAllVideos: () => resetAllVideos(),
@@ -62,6 +68,31 @@ await wait();
 
 /* =========================================================== 基础环境 */
 const viewer = createViewer(document.getElementById('cesium'));
+
+/**
+ * 叠加层：把 three.js 挂到 Cesium viewer 上。
+ * origin 是这套 ENU 局部坐标的地理原点（换场地只改配置里的经纬度）；
+ * 灯光/环境光同样参数化，宿主项目可以整套换成自己的美术资源。
+ */
+const overlay = new Overlay({
+  viewer,
+  origin: SCENE.origin,
+  // 这个演示自己驱动渲染节奏：插件接管 Cesium 的循环，
+  // 每帧「先渲 Cesium，再叠 three」，两层面零延迟对齐（见 overlay.js 的 drive）。
+  drive: 'raf',
+  far: 800,                 // 收紧 far 换深度精度（30m 处误差约 0.1m）
+  environment: envTexture(),
+  environmentIntensity: 0.34,
+  lights: {
+    // 与默认值一致的显式写法：演示区光照是调过的，宿主可整体替换
+    hemisphere: { sky: '#d2e6f4', ground: '#44432f', intensity: 0.62 },
+    sun: { color: '#ffd9a8', intensity: 3.6, position: [72, 96, 58], shadow: { mapSize: 2048, extent: 120, far: 420 } },
+    fill: { color: '#bfd0e0', intensity: 0.5, position: [-80, 40, -60] },
+  },
+});
+
+const { scene, camera, renderer } = overlay;
+scene.fog = new THREE.Fog(0xaab4a2, 90, 480);
 
 /* 影像底图：只铺影像、不加地形高程，地面仍是 y=0 的平面。
    缺 key 时保持纯色地面，不影响任何三维链路。 */
@@ -81,53 +112,6 @@ if (imagery.ok) {
   ui.toast(`底图未启用：${imagery.reason}`, 3600);
 }
 
-const renderer = new THREE.WebGLRenderer({
-  canvas: overlay,
-  alpha: true,
-  premultipliedAlpha: true,
-  antialias: false,
-  powerPreference: 'high-performance',
-});
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.12;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
-renderer.autoClear = false;
-
-const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xaab4a2, 90, 480);
-
-const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 12000);
-
-const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromEquirectangular(envTexture()).texture;
-scene.environmentIntensity = 0.34;
-
-const hemi = new THREE.HemisphereLight(0xd2e6f4, 0x44432f, 0.62);
-scene.add(hemi);
-
-const sun = new THREE.DirectionalLight(0xffd9a8, 3.6);
-sun.position.set(72, 96, 58);
-sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -120;
-sun.shadow.camera.right = 120;
-sun.shadow.camera.top = 120;
-sun.shadow.camera.bottom = -120;
-sun.shadow.camera.near = 1;
-sun.shadow.camera.far = 420;
-sun.shadow.bias = -0.0008;
-sun.shadow.normalBias = 0.04;
-sun.shadow.camera.updateProjectionMatrix();
-scene.add(sun);
-scene.add(sun.target);
-
-const fill = new THREE.DirectionalLight(0xbfd0e0, 0.5);
-fill.position.set(-80, 40, -60);
-scene.add(fill);
-
 /* =============================================================== 场景 */
 ui.setLoader(0.12, '构建 Mesh 建筑群 / 地面');
 await wait();
@@ -138,27 +122,25 @@ const site = buildSite({
   treeAt: new THREE.Vector3(...SCENE.tree.position),
 });
 scene.add(site.root);
-// layer 2 = 参与「投影机方向遮挡」的物体（与图层显隐用的 0/1 互不影响）
-site.root.traverse((o) => { if (o.isMesh) o.layers.enable(SHADOW_LAYER); });
+// 参与「投影机方向遮挡」的物体：交给插件打标记（layer 2）
+overlay.markOccluder(site.root);
+overlay.addPickable(site.plaza);
+overlay.addPickable(site.meshGroup);
 
 /* ------------------------------------------- 外部 Mesh 模型（可多个） */
 // 模型清单在 src/config/scene.js 的 meshes 数组里：加一项就能多接一个模型。
 // 每个模型自动按 targetHeight 归一化（底部落地 + 水平居中），换模型不用手调
 // scale / position.y。注意：外部模型必须走 three 的 GLTFLoader（不能用 Cesium
-// 的 Model），否则拿不到深度缓冲与投影机阴影图，投影会错位/穿模，详见 loadMesh.js。
-const externalMeshes = [];
+// 的 Model），否则拿不到深度缓冲与投影机阴影图，投影会错位/穿模，详见 mesh.js。
 let extMeshOn = true;
 
 for (const cfg of SCENE.meshes) {
   if (!cfg.url) continue;
-  loadExternalMesh(cfg.url, cfg)
+  overlay.addMesh(cfg)
     .then((m) => {
-      m.group.name = cfg.id || `ext-${externalMeshes.length}`;
+      m.group.name = cfg.id || `ext-${overlay.meshes.length}`;
       m.group.userData.config = cfg;
       m.group.visible = extMeshOn && cfg.enabled !== false;
-      // 独立于 site.meshGroup：这样「Mesh 建筑群」与「外部模型」可以分开开关对比
-      scene.add(m.group);
-      externalMeshes.push(m);
       console.info(`[外部模型] ${m.group.name} 已加载，原始尺寸`, m.size.toArray().map((v) => +v.toFixed(2)));
       ui.toast(`外部模型 ${m.group.name} 已加载`);
     })
@@ -169,96 +151,42 @@ for (const cfg of SCENE.meshes) {
 }
 
 /* ------------------------------------------------------- Spark 3DGS */
-// World Labs 的 3DGS 渲染库：EWA 投影 + 全局深度排序 + 每点椭球，
-// 比手写点精灵质量高一个档次；depthWrite 打开后与 Mesh、视频投影共享同一深度缓冲。
-const SPLAT = SCENE.splats;
-const USE_SPARK = SPLAT.renderer !== 'native';
-const spark = USE_SPARK ? new SparkRenderer({
-  renderer,
-  depthTest: true,
-  // Spark 最终是“全屏合成”的 quad，写深度只会在整片区域留下 quad 自身的 z，
-  // 反而污染主深度缓冲；点云表面深度改由 SplatDepth 单独出图（见下）
-  depthWrite: false,
-  maxStdDev: 2.15,
-  minAlpha: 0.015,
-  sortRadial: true,
-  minSortIntervalMs: 120,
-  preUpdate: true,
-}) : null;
-if (spark) { spark.name = 'spark'; scene.add(spark); }
-
-/* ---------------------------------------------------------------- 3DGS */
 ui.setLoader(0.26, '加载 3DGS 实景模型');
 await wait();
 
 const splatGroup = new THREE.Group();
 scene.add(splatGroup);
 
-let lion;
-if (USE_SPARK) try {
-  let done;
-  const loaded = new Promise((res) => (done = res));
-  const mesh = new SplatMesh({
+/**
+ * 3DGS 由插件加载：Spark 渲染器 + 自动从 .splat 抽样生成深度代理
+ * （depth:'auto' 只读文件前 1/stride，投影就能贴在点云表面）。
+ * Spark 拿不到时退回自研点精灵渲染器 —— 那条路没有深度代理，投影会穿模。
+ */
+const SPLAT = SCENE.splats;
+let lion = null;
+try {
+  lion = await overlay.addSplat({
     url: SPLAT.url,
-    onLoad: () => done(),
+    position: SPLAT.position,
+    rotationY: SPLAT.rotationY,
+    scale: SPLAT.scale,
+    depth: SPLAT.depth,
+    depthStride: SPLAT.depthStride,
   });
-  await Promise.race([
-    loaded,
-    new Promise((_, rej) => setTimeout(() => rej(new Error('3DGS 加载超时')), 150000)),
-  ]);
-  mesh.position.set(...SPLAT.position);
-  mesh.rotation.y = SPLAT.rotationY;
-  mesh.scale.setScalar(SPLAT.scale);
-  splatGroup.add(mesh);
-
-  // 对外保持与自研 SplatField 一致的最小接口，避免改动其它模块
-  lion = {
-    mesh,
-    points: mesh,
-    get count() { return mesh.numSplats || 0; },
-    setScale(mul) { mesh.scale.setScalar(SPLAT.scale * mul); },
-    sort() {},
-    updateUniforms() {},
-  };
+  splatGroup.add(lion.group);
 } catch (err) {
   console.warn('Spark 3DGS 加载失败，回退自研点云：', err);
-}
-if (!USE_SPARK || !lion) {
   let native;
   try {
     native = await SplatField.fromBinary(SPLAT.fallbackBin, { name: 'ply-fallback', sizeMul: 1 });
-  } catch (err) {
-    console.warn('真实 3DGS 加载失败，回退示例点云：', err);
+  } catch (e2) {
+    console.warn('真实 3DGS 加载失败，回退示例点云：', e2);
     native = new SplatField('lion', makeLionSplats(42000, 20251206), { baseScale: 1 });
   }
   native.points.position.set(...SPLAT.position);
   native.points.scale.setScalar(SPLAT.scale);
   splatGroup.add(native.points);
   lion = native;
-}
-
-/* --------------------------------------- 3DGS 深度代理（投影遮挡用） */
-// 后台加载，不阻塞首屏；就绪前投影回落到几何深度（不影响其它功能）。
-// 延后到首屏渲染之后再拉，避免和视频抢带宽把监控面板拖成黑屏。
-// depth: 'auto' 时直接从 .splat 抽样生成（与模型同源，不用再单独配 depth.bin），
-// 只读文件前 1/stride 的字节（服务器支持 Range 时），见 SplatDepth.fromSplat。
-let splatDepth = null;
-if (lion && lion.mesh && SPLAT.depth) {
-  const startDepthProxy = () => {
-    const job = SPLAT.depth === 'auto'
-      ? SplatDepth.fromSplat(SPLAT.url, { stride: SPLAT.depthStride })
-      : SplatDepth.load(SPLAT.depth);
-    job
-      .then((sd) => {
-        if (!sd) return;
-        sd.points.layers.enable(SHADOW_LAYER);
-        splatDepth = sd;
-        console.info(`[3DGS 深度代理] ${sd.count} 点 · ${SPLAT.depth === 'auto' ? 'auto(1/' + SPLAT.depthStride + ')' : '离线文件'}`);
-      })
-      .catch((err) => console.warn('3DGS 深度代理不可用：', err.message));
-  };
-  if (document.readyState === 'complete') setTimeout(startDepthProxy, 1200);
-  else window.addEventListener('load', () => setTimeout(startDepthProxy, 1200), { once: true });
 }
 
 ui.setLoader(0.56, '重建 3DGS 古槐点云');
@@ -268,23 +196,49 @@ const treeData = makeTreeSplats(SCENE.tree.count, SCENE.tree.seed);
 const tree = new SplatField('tree', treeData, { baseScale: 1 });
 tree.points.position.set(...SCENE.tree.position);
 tree.points.scale.setScalar(SCENE.tree.scale);
-tree.points.layers.enable(SHADOW_LAYER);
+tree.points.layers.enable(2); // = SHADOW_LAYER：参与投影机方向遮挡
 splatGroup.add(tree.points);
+
+const lionRoot = () => lion?.mesh || lion?.points || null;
 
 /* ------------------------------------------------------------- 通道 */
 ui.setLoader(0.7, '接入监控通道 / 生成实时画面');
 await wait();
 
-const layer = buildChannelLayer(channels);
-scene.add(layer.group);
+/**
+ * 每一路通道 = 一台插件投影机。
+ * 位姿、视场角、画面纹理都能换；这里把监控模拟画面作为纹理喂进去，
+ * 真实项目里换成 <video> / MediaStream / 任意 Texture 即可。
+ */
+const DEFAULT_VIDEO_SRC = SCENE.video.defaultSrc;
+const FULL_CROP = { x: 0, y: 0, w: 1, h: 1 };
+const channelVideos = new Map();
+const channelSources = new Map(); // id -> { url, name }
+const srcToken = new Map();       // 连续换源时作废旧回调
+const feeds = new Map();
+
+for (const ch of channels) {
+  ch.proj = overlay.addProjector({
+    id: ch.id,
+    name: ch.name,
+    label: ch.short,
+    color: ch.color,
+    pos: ch.pos.toArray(),
+    target: ch.target.toArray(),
+    fovH: ch.fovH,
+    far: ch.far,
+    opacity: 0.5,
+    showFrustum: true,
+    showIcon: true,
+    showPole: true,
+  });
+  ch.camera = ch.proj.camera;   // 监视画面 / 拾取逻辑沿用 ch.camera 这个入口
+}
 
 /* --------------------------------------------------------- 视频源 */
 // 多路同时投影时每路需要一个独立的 <video>：共用同一个元素的话，
 // 四路画面永远同步、看上去只像一路。这里按通道各建一个（默认同源，
 // 但按序号错开播放时间点，画面内容因此不同）。
-const DEFAULT_VIDEO_SRC = SCENE.video.defaultSrc;
-const channelVideos = new Map();
-
 function createChannelVideo(idx) {
   const v = document.createElement('video');
   v.src = DEFAULT_VIDEO_SRC;
@@ -299,15 +253,6 @@ function createChannelVideo(idx) {
   v.play().catch(() => {});
   return v;
 }
-
-/* ------------------------------------------- 本地视频源（每路独立） */
-// ObjectURL 只在浏览器本地引用文件，不上传、不落盘。
-// 每一路可以各挂一个文件：投影画面互不影响，也允许只有某几路换源。
-const FULL_CROP = { x: 0, y: 0, w: 1, h: 1 };
-const channelSources = new Map(); // id -> { url, name }
-// 每次换源递增：旧源迟到的 loadedmetadata / error 回调据此作废，
-// 避免连续快速换两次文件时被前一次的加载结果覆盖文件名。
-const srcToken = new Map();
 
 function bumpToken(id) {
   const t = (srcToken.get(id) || 0) + 1;
@@ -328,90 +273,14 @@ function channelShort(id) {
   return ch ? ch.short : id;
 }
 
-function loadLocalVideo(file, id) {
-  const chId = id || selected.id;
-  const v = channelVideos.get(chId);
-  if (!file || !v) return;
-  if (file.type && !file.type.startsWith('video/')) {
-    ui.toast('请选择视频文件（mp4 / webm / mov 等）');
-    return;
-  }
-
-  const url = URL.createObjectURL(file);
-  const prev = channelSources.get(chId);
-  const token = bumpToken(chId);
-  channelSources.set(chId, { url, name: file.name });
-  applyChannelSrc(chId, url);
-  // 只释放这一路自己的旧 ObjectURL，其它通道的自定义视频继续可用
-  if (prev) URL.revokeObjectURL(prev.url);
-
-  // 自定义视频按完整画幅铺满：默认视频才用取景窗口区分四路，
-  // 用户自己准备的文件不该被裁掉一块。
-  const feed = feeds.get(chId);
-  if (feed) feed.crop = FULL_CROP;
-
-  const stillCurrent = () => srcToken.get(chId) === token;
-  const setMeta = () => {
-    if (!stillCurrent()) return;
-    const w = v.videoWidth;
-    const h = v.videoHeight;
-    ui.setChannelSource(chId, file.name, w && h ? `${w}×${h} · 本地文件 · ${file.name}` : `本地文件 · ${file.name}`);
-  };
-  v.addEventListener('loadedmetadata', setMeta, { once: true });
-  // 若浏览器解码失败（格式不受支持），只回退这一路，并给明确提示而不是黑屏
-  v.addEventListener('error', () => {
-    if (!stillCurrent()) return;
-    ui.toast(`${channelShort(chId)} 无法解码该视频，已回退默认源（请换用 H.264/MP4 等常见格式）`, 3600);
-    resetChannelVideo(chId);
-  }, { once: true });
-
-  ui.setChannelSource(chId, file.name, `本地文件 · ${file.name}`);
-  ui.toast(`已为 ${channelShort(chId)} 接入本地视频：${file.name}`);
-}
-
-/** 恢复某一路的默认演示视频 */
-function resetChannelVideo(id) {
-  const chId = id || selected.id;
-  bumpToken(chId); // 该路正在加载中的自定义源回调作废
-  const prev = channelSources.get(chId);
-  if (prev) {
-    URL.revokeObjectURL(prev.url);
-    channelSources.delete(chId);
-  }
-  applyChannelSrc(chId, DEFAULT_VIDEO_SRC);
-  const feed = feeds.get(chId);
-  if (feed) feed.crop = feed.baseCrop; // 恢复该路原来的取景窗口
-  ui.setChannelSource(chId, null);
-  ui.toast(`${channelShort(chId)} 已恢复默认演示视频`);
-}
-
-/** 恢复全部通道的默认视频 */
-function resetAllVideos() {
-  let n = 0;
-  for (const ch of channels) {
-    if (!channelSources.has(ch.id)) continue;
-    bumpToken(ch.id);
-    const prev = channelSources.get(ch.id);
-    if (prev) {
-      URL.revokeObjectURL(prev.url);
-      channelSources.delete(ch.id);
-    }
-    applyChannelSrc(ch.id, DEFAULT_VIDEO_SRC);
-    const feed = feeds.get(ch.id);
-    if (feed) feed.crop = feed.baseCrop;
-    ui.setChannelSource(ch.id, null);
-    n++;
-  }
-  ui.toast(n ? `已还原 ${n} 路自定义视频` : '当前没有自定义视频');
-}
-
-const feeds = new Map();
 channels.forEach((ch, i) => {
   const v = createChannelVideo(i);
   channelVideos.set(ch.id, v);
   const f = new SyntheticFeed(ch, { proxies: site.proxies, people: site.people, blobs: site.blobs }, { cropIndex: i });
   f.setVideo(v);
   feeds.set(ch.id, f);
+  // 监控模拟画面（CanvasTexture）直接作为投影机画面
+  ch.proj.setTexture(f.texture);
 });
 
 /* ------------------------------------------------- 拖动编辑：3DGS 拾取代理 */
@@ -422,16 +291,16 @@ const dragProxy = new THREE.Mesh(
   new THREE.MeshBasicMaterial({ visible: false })
 );
 dragProxy.visible = false; // 不渲染，但射线仍可命中
-dragProxy.userData.dragTarget = 'splat';
 scene.add(dragProxy);
 
 function syncDragProxy() {
-  const m = lion.mesh || (lion.points);
+  const m = lionRoot();
   if (!m) return;
   // 用深度代理的点算包围盒（与模型同源），否则退回固定尺寸
   let cx = 0, cy = 0, cz = 0, sx = 6, sy = 4, sz = 6;
-  if (splatDepth) {
-    const pos = splatDepth.points.geometry.attributes.position;
+  const sd = overlay.splats[0]?.depth;
+  if (sd) {
+    const pos = sd.points.geometry.attributes.position;
     if (pos && pos.count) {
       // 只按 stride 抽样遍历，避免每次开拖动都扫 64 万点
       let minX = Infinity, minY = Infinity, minZ = Infinity;
@@ -482,38 +351,8 @@ const marker = new THREE.Group();
   marker.add(ring, ring2, beam);
   marker.userData.ring2 = ring2;
   marker.visible = false;
-  marker.traverse((o) => o.layers.set(1));
+  marker.traverse((o) => o.layers.set(1)); // 叠加层：永远可见
   scene.add(marker);
-}
-
-const compositor = new Compositor(renderer);
-
-// 每路投影各自需要一张「投影机视角深度图」：不同机位看到的遮挡关系不同。
-// 单路用 1024²，多路时降到 512²（总像素量级不变），切换时重建缓存。
-const shadows = new Map();
-let shadowTier = 0;
-
-function shadowFor(ch) {
-  const tier = projSet.size > 1 ? 512 : 1024;
-  if (tier !== shadowTier) {
-    for (const s of shadows.values()) s.dispose();
-    shadows.clear();
-    shadowTier = tier;
-  } else {
-    // 已经退出投影的通道，把它的阴影图释放掉，避免多路来回切换时越攒越多
-    for (const [id, s] of shadows) {
-      if (!projSet.has(id)) {
-        s.dispose();
-        shadows.delete(id);
-      }
-    }
-  }
-  let s = shadows.get(ch.id);
-  if (!s) {
-    s = new ProjectionShadow(tier);
-    shadows.set(ch.id, s);
-  }
-  return s;
 }
 
 /* ============================================================ 状态 */
@@ -525,9 +364,14 @@ let videoOn = true;
 // 同时参与投影的通道集合。默认只有一路，点选 / 勾选可以叠加多路。
 const projSet = new Set([channels[0].id]);
 
+function syncProjEnabled() {
+  for (const ch of channels) ch.proj.setEnabled(projSet.has(ch.id));
+}
+
 function addProjChannel(id, announce = true) {
   if (projSet.has(id)) return;
   projSet.add(id);
+  syncProjEnabled();
   ui.setChannelProj(id, true);
   ui.setProjCount(projSet.size, selected.short);
   if (announce) {
@@ -542,6 +386,7 @@ function toggleProjChannel(id, on) {
     return;
   }
   projSet.delete(id);
+  syncProjEnabled();
   ui.setChannelProj(id, false);
   ui.setProjCount(projSet.size, selected.short);
   if (projSet.size === 0) {
@@ -552,6 +397,7 @@ function toggleProjChannel(id, on) {
 function setOnlyProjChannel(id) {
   projSet.clear();
   projSet.add(id);
+  syncProjEnabled();
   for (const ch of channels) ui.setChannelProj(ch.id, ch.id === id);
   ui.setProjCount(1, selected.short);
 }
@@ -569,7 +415,7 @@ const VIEWS = {
 function flyToView(key) {
   const v = VIEWS[key];
   if (!v) return;
-  flyToPose(viewer, v.pos, v.target, { duration: 1.6 });
+  overlay.flyToPose(v.pos, v.target, { duration: 1.6 });
 }
 
 /* =========================================================== 交互逻辑 */
@@ -579,13 +425,12 @@ function selectChannel(id, fromScene = false) {
   selected = ch;
   // 点选通道 = 把这一路叠加进同时投影（已开的几路保留，最多 4 路）
   addProjChannel(id, false);
-  layer.select(id);
+  overlay.selectProjector(id);
   ui.setActiveChannel(ch);
   ui.setProjCount(projSet.size, ch.short);
   // 直接切到投影机机位：视点与监控相机重合、朝向其 target，
   // 从投影机的角度看出去，正好覆盖它投出的画面范围。
-  // 面板通道与场景相机图标走同一逻辑，点击即切换。
-  flyToPose(viewer, ch.pos, ch.target, { duration: fromScene ? 1.3 : 1.6 });
+  overlay.flyToPose(ch.pos, ch.target, { duration: fromScene ? 1.3 : 1.6 });
   const n = projSet.size;
   ui.toast(n > 1
     ? `已切换到 ${ch.short} 投影视角 · ${n} 路同时投影`
@@ -598,14 +443,18 @@ function setLayer(key, on) {
   // 示例古树虽然在 splatGroup 下，但用 visible 单独控制：
   // 主渲染与投影机阴影图都会跳过 visible=false 的对象。
   if (key === 'tree') tree.points.visible = on;
-  if (key === 'video') { videoOn = on; ui.setProjectionState(on); }
-  if (key === 'frustum') layer.frustumGroup.visible = on;
-  if (key === 'icon') layer.iconGroup.visible = on;
+  if (key === 'video') {
+    videoOn = on;
+    overlay.setProjectionEnabled(on);
+    ui.setProjectionState(on);
+  }
+  if (key === 'frustum') overlay.setProjectorViz({ frustum: on });
+  if (key === 'icon') overlay.setProjectorViz({ icon: on });
   if (key === 'people') site.peopleGroup.visible = on;
   // 外部模型独立显隐：与「Mesh 建筑群」互不影响，方便两者对比
   if (key === 'extmesh') {
     extMeshOn = on;
-    for (const m of externalMeshes) {
+    for (const m of overlay.meshes) {
       m.group.visible = on && (m.group.userData.config?.enabled !== false);
     }
   }
@@ -619,24 +468,15 @@ function setLayer(key, on) {
   }
 }
 
-function projectToChannel(p, ch) {
-  const v = p.clone().project(ch.camera);
-  return {
-    x: v.x * 0.5 + 0.5,
-    y: -v.y * 0.5 + 0.5,
-    inside: Math.abs(v.x) < 1 && Math.abs(v.y) < 1 && v.z < 1,
-  };
-}
-
 const _ray = new THREE.Raycaster();
 const _n = new THREE.Vector3();
-
 const _fwd = new THREE.Vector3();
+
 function coveringCamera(point) {
   let best = null;
   let bestScore = Infinity;
   for (const ch of channels) {
-    const pr = projectToChannel(point, ch);
+    const pr = overlay.projectToProjector(point, ch.proj);
     if (!pr.inside) continue;
     const dir = point.clone().sub(ch.camera.position);
     const dist = dir.length();
@@ -661,35 +501,24 @@ function placeMarker(p) {
 }
 
 function handleScenePick(clientX, clientY) {
-  const rect = viewer.canvas.getBoundingClientRect();
-  const ndc = new THREE.Vector2(
-    ((clientX - rect.left) / rect.width) * 2 - 1,
-    -((clientY - rect.top) / rect.height) * 2 + 1
-  );
-  _ray.setFromCamera(ndc, camera);
-  _ray.layers.enable(1); // 相机图标在 layer 1
+  const hit = overlay.pick(clientX, clientY);
+  if (!hit) return;
 
-  const iconHits = _ray.intersectObjects(layer.iconGroup.children, false);
-  if (iconHits.length) {
-    const id = iconHits[0].object.userData.channelId;
-    selectChannel(id, true);
+  // 点相机图标 = 切到那一路
+  if (hit.type === 'projector') {
+    selectChannel(hit.projector.id, true);
     return;
   }
 
-  const hits = _ray.intersectObjects([site.plaza, ...site.meshGroup.children], true);
-  if (!hits.length) return;
-  const p = hits[0].point.clone();
-  if (hits[0].face) {
-    _n.copy(hits[0].face.normal).transformDirection(hits[0].object.matrixWorld);
-    p.addScaledVector(_n, 0.03);
-  }
+  const p = hit.point.clone();
+  if (hit.normal) p.addScaledVector(hit.normal, 0.03);
   placeMarker(p);
 
   const ch = coveringCamera(p);
   if (ch) {
     selectChannel(ch.id, true);
-    const pr = projectToChannel(p, ch);
-    ui.setReticle(pr.x, pr.y);
+    const pr = overlay.projectToProjector(p, ch.proj);
+    ui.setReticle(pr.u, pr.v);
     ui.toast(`${ch.short} 覆盖该表面 · 视频面板已切换`);
   } else {
     ui.toast('该表面不在任何相机视锥内');
@@ -720,11 +549,88 @@ function handleFeedClick(nx, ny) {
   const dir = p.clone().sub(ch.camera.position).normalize();
   const back = Math.min(24, Math.max(9, d * 0.85));
   const pos = p.clone().addScaledVector(dir, -back).add(new THREE.Vector3(0, 5.5, 0));
-  flyToPose(viewer, pos, p, { duration: 1.5 });
+  overlay.flyToPose(pos, p, { duration: 1.5 });
   ui.toast(`已定位至画面空间点 · E${p.x.toFixed(1)} S${p.z.toFixed(1)} m`);
 }
 
-/* ---------------------------------------------------------- 事件绑定 */
+/* ------------------------------------------- 本地视频源（每路独立） */
+// ObjectURL 只在浏览器本地引用文件，不上传、不落盘。
+// 每一路可以各挂一个文件：投影画面互不影响，也允许只有某几路换源。
+function loadLocalVideo(file, id) {
+  const chId = id || selected.id;
+  const v = channelVideos.get(chId);
+  if (!file || !v) return;
+  if (file.type && !file.type.startsWith('video/')) {
+    ui.toast('请选择视频文件（mp4 / webm / mov 等）');
+    return;
+  }
+
+  const url = URL.createObjectURL(file);
+  const prev = channelSources.get(chId);
+  const token = bumpToken(chId);
+  channelSources.set(chId, { url, name: file.name });
+  applyChannelSrc(chId, url);
+  if (prev) URL.revokeObjectURL(prev.url);
+
+  // 自定义视频按完整画幅铺满：默认视频才用取景窗口区分四路，
+  // 用户自己准备的文件不该被裁掉一块。
+  const feed = feeds.get(chId);
+  if (feed) feed.crop = FULL_CROP;
+
+  const stillCurrent = () => srcToken.get(chId) === token;
+  v.addEventListener('loadedmetadata', () => {
+    if (!stillCurrent()) return;
+    const w = v.videoWidth;
+    const h = v.videoHeight;
+    ui.setChannelSource(chId, file.name, w && h ? `${w}×${h} · 本地文件 · ${file.name}` : `本地文件 · ${file.name}`);
+  }, { once: true });
+  // 若浏览器解码失败（格式不受支持），只回退这一路，并给明确提示而不是黑屏
+  v.addEventListener('error', () => {
+    if (!stillCurrent()) return;
+    ui.toast(`${channelShort(chId)} 无法解码该视频，已回退默认源（请换用 H.264/MP4 等常见格式）`, 3600);
+    resetChannelVideo(chId);
+  }, { once: true });
+
+  ui.setChannelSource(chId, file.name, `本地文件 · ${file.name}`);
+  ui.toast(`已为 ${channelShort(chId)} 接入本地视频：${file.name}`);
+}
+
+/** 恢复某一路的默认演示视频 */
+function resetChannelVideo(id) {
+  const chId = id || selected.id;
+  bumpToken(chId);
+  const prev = channelSources.get(chId);
+  if (prev) {
+    URL.revokeObjectURL(prev.url);
+    channelSources.delete(chId);
+  }
+  applyChannelSrc(chId, DEFAULT_VIDEO_SRC);
+  const feed = feeds.get(chId);
+  if (feed) feed.crop = feed.baseCrop;
+  ui.setChannelSource(chId, null);
+  ui.toast(`${channelShort(chId)} 已恢复默认演示视频`);
+}
+
+/** 恢复全部通道的默认视频 */
+function resetAllVideos() {
+  let n = 0;
+  for (const ch of channels) {
+    if (!channelSources.has(ch.id)) continue;
+    bumpToken(ch.id);
+    const prev = channelSources.get(ch.id);
+    if (prev) {
+      URL.revokeObjectURL(prev.url);
+      channelSources.delete(ch.id);
+    }
+    applyChannelSrc(ch.id, DEFAULT_VIDEO_SRC);
+    const feed = feeds.get(ch.id);
+    if (feed) feed.crop = feed.baseCrop;
+    ui.setChannelSource(ch.id, null);
+    n++;
+  }
+  ui.toast(n ? `已还原 ${n} 路自定义视频` : '当前没有自定义视频');
+}
+
 /* ============================================================ 拖动编辑 */
 let dragMode = false;
 let dragState = null; // { type:'splat'|'camera', id, planeY, startGround, startPos }
@@ -746,53 +652,42 @@ function setDragMode(on) {
 
 /** 屏幕点 → 指定高度水平面上的世界点 */
 function groundAt(clientX, clientY, y) {
-  const rect = viewer.canvas.getBoundingClientRect();
-  const ndc = new THREE.Vector2(
-    ((clientX - rect.left) / rect.width) * 2 - 1,
-    -((clientY - rect.top) / rect.height) * 2 + 1
-  );
-  _ray.setFromCamera(ndc, camera);
+  const ray = overlay.rayAt(clientX, clientY);
   _dragPlane.set(new THREE.Vector3(0, 1, 0), -y);
-  const hit = _ray.ray.intersectPlane(_dragPlane, _dragHit);
+  const hit = ray.ray.intersectPlane(_dragPlane, _dragHit);
   return hit ? hit.clone() : null;
 }
 
 function beginDrag(clientX, clientY) {
-  const rect = viewer.canvas.getBoundingClientRect();
-  const ndc = new THREE.Vector2(
-    ((clientX - rect.left) / rect.width) * 2 - 1,
-    -((clientY - rect.top) / rect.height) * 2 + 1
-  );
-  _ray.setFromCamera(ndc, camera);
-  // 图标在 layer 1，射线默认只测 layer 0，临时开启 layer 1 才能命中
-  _ray.layers.enable(1);
-
   // 相机图标优先（图标在场景里是实体锚点）
-  const icons = _ray.intersectObjects(layer.iconGroup.children, false);
-  if (icons.length) {
-    const id = icons[0].object.userData.channelId;
-    const ch = channels.find((c) => c.id === id);
-    const g = groundAt(clientX, clientY, ch.pos.y);
-    if (g) {
-      dragState = {
-        type: 'camera', id, planeY: ch.pos.y, startGround: g,
-        startPos: ch.pos.clone(), startTarget: ch.target.clone(),
-      };
-      ui.toast(`拖动相机 ${ch.short} · 松开鼠标完成`);
-      return true;
+  const hit = overlay.pick(clientX, clientY, { objects: [] });
+  if (hit && hit.type === 'projector') {
+    const ch = channels.find((c) => c.id === hit.projector.id);
+    if (ch) {
+      const g = groundAt(clientX, clientY, ch.pos.y);
+      if (g) {
+        dragState = {
+          type: 'camera', id: ch.id, planeY: ch.pos.y, startGround: g,
+          startPos: ch.pos.clone(), startTarget: ch.target.clone(),
+        };
+        ui.toast(`拖动相机 ${ch.short} · 松开鼠标完成`);
+        return true;
+      }
     }
   }
 
   // 3DGS 代理盒
   dragProxy.visible = true;
   dragProxy.updateMatrixWorld(true);
-  const hits = _ray.intersectObject(dragProxy, false);
+  const ray = overlay.rayAt(clientX, clientY);
+  const hits = ray.intersectObject(dragProxy, false);
   dragProxy.visible = false;
   if (hits.length) {
-    const y = lion.mesh ? lion.mesh.position.y : 0;
+    const base = lionRoot();
+    if (!base) return false;
+    const y = base.position.y;
     const g = groundAt(clientX, clientY, y);
     if (g) {
-      const base = lion.mesh || lion.points;
       dragState = { type: 'splat', planeY: y, startGround: g, startPos: base.position.clone() };
       ui.toast('拖动 3DGS 模型 · 松开鼠标完成');
       return true;
@@ -809,24 +704,26 @@ function moveDrag(clientX, clientY) {
   delta.y = 0; // 只在水平面移动
 
   if (dragState.type === 'splat') {
-    const base = lion.mesh || lion.points;
+    const base = lionRoot();
     base.position.copy(dragState.startPos).add(delta);
-    // SplatMesh 的直接子节点也要跟着移动（Spark 的 mesh 本身就是根节点）
     syncDragProxy();
   } else {
     // 绝对定位：从按下时的位置/目标点 + 当前总位移，避免逐帧累加导致漂移
     const newPos = dragState.startPos.clone().add(delta);
     const newTarget = dragState.startTarget.clone().add(delta);
-    layer.setChannelPose(dragState.id, newPos, newTarget);
+    const ch = channels.find((c) => c.id === dragState.id);
+    if (ch) {
+      ch.pos.copy(newPos);
+      ch.target.copy(newTarget);
+      ch.proj.setPose(newPos, newTarget);
+    }
   }
 }
 
 let downInfo = null;
-let dragged = false;
 viewer.canvas.addEventListener('pointerdown', (e) => {
   if (dragMode && e.button === 0) {
     if (beginDrag(e.clientX, e.clientY)) {
-      dragged = true;
       return;
     }
   }
@@ -838,7 +735,6 @@ window.addEventListener('pointermove', (e) => {
 window.addEventListener('pointerup', (e) => {
   if (dragState) {
     dragState = null;
-    dragged = false;
     return;
   }
   const info = downInfo;
@@ -849,52 +745,30 @@ window.addEventListener('pointerup', (e) => {
   handleScenePick(e.clientX, e.clientY);
 });
 
-/* ============================================================ 尺寸 */
-function resize() {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
-  renderer.setSize(w, h, false);
-  viewer.resize();
+/* ============================================================ 初始化 UI */
+overlay.selectProjector(selected.id);
+syncProjEnabled();
+layer_init();
+
+function layer_init() {
+  ui.setActiveChannel(selected);
+  ui.setProjectionState(true);
+  ui.refreshProjState(projSet);
+  const ovBtn = document.querySelector('#viewGrid button[data-view="overview"]');
+  if (ovBtn) ovBtn.classList.add('on');
 }
-window.addEventListener('resize', resize);
-resize();
 
-layer.select(selected.id);
-ui.setActiveChannel(selected);
-ui.setProjectionState(true);
-ui.refreshProjState(projSet);
-const ovBtn = document.querySelector('#viewGrid button[data-view="overview"]');
-if (ovBtn) ovBtn.classList.add('on');
-
-/* ============================================================ 主循环 */
+/* ============================================================ 帧循环 */
+// 插件在 Cesium 每帧渲完之后回调，这里更新「内容」：行人、监控画面、点云排序。
 const dbSize = new THREE.Vector2();
-let last = performance.now();
-let t = 0;
-let frames = 0;
-let fpsTimer = 0;
-let fps = 0;
+let lastStats = 0;
 let thumbTimer = 0;
 let lastCamKey = -1e9;
 let sortTick = 0;
 
-setPose(viewer, VIEWS.overview.pos, VIEWS.overview.target);
-ui.setLoader(0.92, '预热渲染管线');
-await wait(40);
-
-function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  t += dt;
-
+overlay.on('beforeRender', ({ now, dt }) => {
   updatePeople(site.people, dt);
-  marker.userData.ring2.scale.setScalar(1 + Math.sin(t * 3) * 0.06);
-
-  viewer.render();
-  syncCamera(viewer, camera);
-  updateChannelMatrices(channels);
-  layer.update(t, camera);
+  marker.userData.ring2.scale.setScalar(1 + Math.sin(overlay.time * 3) * 0.06);
 
   let previewFeed = null;
   for (const ch of channels) {
@@ -903,56 +777,19 @@ function frame(now) {
     if (ch.id === selected.id) previewFeed = feed;
   }
 
-  renderer.getDrawingBufferSize(dbSize);
-  compositor.setSize(dbSize.x, dbSize.y);
   // 相机位姿变化时才重排高斯点（深度排序）
+  renderer.getDrawingBufferSize(dbSize);
   const camKey = camera.position.x + camera.position.y * 3.1 + camera.position.z * 7.7
     + camera.quaternion.x * 13.3 + camera.quaternion.y * 17.1 + camera.quaternion.z * 23.7;
   const moved = Math.abs(camKey - lastCamKey) > 0.02;
   if (moved) lastCamKey = camKey;
   sortTick++;
   const doSort = moved && (sortTick % 2 === 0);
-  lion.sort(camera, doSort);
+  // Spark 自己管排序；自研点云需要每帧喂相机与视口高度
+  lion?.sort?.(camera, doSort);
   tree.sort(camera, doSort);
-  lion.updateUniforms(camera, dbSize.y);
+  lion?.updateUniforms?.(camera, dbSize.y);
   tree.updateUniforms(camera, dbSize.y);
-
-  // 多路投影：每路用自己的画面、自己的机位矩阵逐路叠加合成
-  const projLayers = [];
-  for (const ch of channels) {
-    if (!projSet.has(ch.id)) continue;
-    const feed = feeds.get(ch.id);
-    projLayers.push({
-      channel: ch,
-      texture: feed ? feed.texture : null,
-      opacity: videoOn ? opacity : 0,
-      time: t,
-      shadowTexture: null,
-    });
-  }
-  const liveLayers = projLayers.filter((l) => l.texture && l.opacity > 0.002);
-
-  // 点云表面深度预渲染：让视频投影贴在 3DGS 模型上，而不是穿到它背后
-  const splatDepthOn = !!splatDepth && splatGroup.visible;
-  if (splatDepthOn) {
-    splatDepth.setSize(dbSize.x, dbSize.y);
-    splatDepth.render(renderer, camera, lion.mesh);
-  }
-  compositor.setSplatDepth(splatDepth ? splatDepth.depthTexture : null, splatDepthOn);
-
-  // 每路的投影机视角深度图：各自机位的遮挡关系不同，必须分别渲染
-  const shadowOn = videoOn && depthOn;
-  if (shadowOn) {
-    for (const L of projLayers) {
-      const s = shadowFor(L.channel);
-      s.render(renderer, scene, L.channel.camera, splatDepthOn ? splatDepth : null);
-      L.shadowTexture = s.depthTexture;
-    }
-  }
-
-  compositor.renderWorld(scene, camera);
-  compositor.composite(camera, liveLayers);
-  compositor.renderOverlay(scene, camera);
 
   if (previewFeed) ui.drawFeed(previewFeed);
   if (now - thumbTimer > 140) {
@@ -963,43 +800,48 @@ function frame(now) {
     }
   }
 
-  frames++;
-  if (now - fpsTimer > 600) {
-    fps = Math.round((frames * 1000) / (now - fpsTimer));
-    frames = 0;
-    fpsTimer = now;
+  if (now - lastStats > 600) {
+    lastStats = now;
     ui.setStats({
-      fps,
+      fps: overlay.fps,
       gauss: lion.count + tree.count,
-      view: `视高 ${Math.round(ecefHeightAboveOrigin(viewer.camera.positionWC))} m`,
+      view: `视高 ${Math.round(overlay.viewHeight())} m`,
     });
   }
+});
 
-  requestAnimationFrame(frame);
-}
-
+/* ============================================================ 启动 */
+overlay.setPose(VIEWS.overview.pos, VIEWS.overview.target);
+ui.setLoader(0.92, '预热渲染管线');
+await wait(40);
 ui.finishLoading();
-requestAnimationFrame(frame);
 
+/* ---------------------------------------------------------- 调试出口 */
 window.__demo = {
-  viewer, scene, camera, channels, lion, tree, site, selectChannel, flyToView, flyToPose, setPose,
-  get splatDepth() { return splatDepth; },
-  compositor, feeds, layer, ui, sun, renderer, THREE, spark, marker, splatGroup,
-  SCENE, externalMeshes, imagery,
-  shadows, projSet, toggleProjChannel, setOnlyProjChannel, channelVideos, channelSources,
+  viewer, overlay, scene, camera, renderer, channels, lion, tree, site,
+  compositor: overlay.compositor,
+  selectChannel, flyToView,
+  flyToPose: (pos, target, o) => overlay.flyToPose(pos, target, o),
+  setPose: (pos, target) => overlay.setPose(pos, target),
+  get splatDepth() { return overlay.splats[0]?.depth || null; },
+  setSplatDepth: (sd) => overlay.splats[0]?.setDepth(sd),
+  feeds, ui, sun: overlay.sun, THREE, spark: overlay.spark, marker, splatGroup,
+  SCENE, externalMeshes: overlay.meshes, imagery,
+  projSet, toggleProjChannel, setOnlyProjChannel, channelVideos, channelSources,
   loadLocalVideo, resetChannelVideo, resetAllVideos,
-  get projectionShadow() { return shadows.get(selected.id) || null; },
+  get projectionShadow() { return selected.proj.shadow; },
   dragProxy,
   pick: handleScenePick, ray: _ray,
-  getSplatDepth: () => splatDepth,
-  setSplatDepth: (sd) => { splatDepth = sd; }, // 调试：A/B 对比不同深度代理
+  getSplatDepth: () => overlay.splats[0]?.depth || null,
   getDragMode: () => dragMode,
   setChannelPose: (id, x, y, z) => {
     const ch = channels.find((c) => c.id === id);
     if (!ch) return;
     const np = new THREE.Vector3(x, y, z);
     const nt = ch.target.clone().add(np.clone().sub(ch.pos));
-    layer.setChannelPose(id, np, nt);
+    ch.proj.setPose(np, nt);
+    ch.pos.copy(np);
+    ch.target.copy(nt);
   },
   syncDragProxy,
 };
