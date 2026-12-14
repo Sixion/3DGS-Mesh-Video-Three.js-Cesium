@@ -14,6 +14,10 @@
 
 > 全部运行时资源本地化（`vendor/`），无外网依赖，`python -m http.server` 起服务即可运行。
 
+融合能力本身已经抽成**可移植插件**（`src/plugin/`）：只依赖一个已有的 `Cesium.Viewer` + 一个经纬度原点，
+不建 viewer、不接管地形影像与控件，可整目录拷进任意 Cesium 项目 ——
+接入写法见 [2.1](#21-接入写法)，示例见 [`examples/host-cesium.html`](examples/host-cesium.html)。
+
 ---
 
 ## 1. 运行
@@ -246,6 +250,7 @@ three.js 叠加层（透明 canvas，与 Cesium 逐像素对齐）
 | 需求 | 实现 |
 | --- | --- |
 | 与 Cesium 像素级对齐 | 从 `camera.frustum.projectionMatrix` 反解竖直 FOV，重建 three 相机投影（近远平面可控），位置/朝向/up 全部来自 Cesium |
+| 帧驱动 | 默认 `drive:'postRender'` 寄生宿主循环（宿主什么都不用改）；换成 `'raf'` 则由插件开一条 rAF 统一驱动「先 Cesium、后 three」。`maxFps` 收口，宿主一帧多次 render 时不会重复跑整条管线 |
 | 3DGS 与 Mesh 融合 | Spark 每帧按视空间深度做全局排序并与 Mesh 做深度测试；点云表面深度另由 `splatDepth` 出一张 depth 贴图，与场景深度取近者 |
 | 视频投影贴合 | 屏幕像素由 `min(几何深度, 点云深度)` 重建世界点 → `P·V`（相机通道）得到画面 UV → 采样视频；因此画面随视角正确透视、随表面起伏弯折，点云也能挡住它背后的投影 |
 | 深度融合 / 遮挡 | 只取最前表面深度，前景物体自然挡住后方投影；关闭"深度遮挡"后退化为固定距离的屏幕空间叠加（对比演示） |
@@ -271,8 +276,46 @@ src/main.js + src/scene/*   建筑、通道、监控画面、面板、拖动编�
 ```
 
 引擎这一层没有任何 `main.js` 的东西：不知道有"平遥"、不知道有 4 路通道、也不含 UI。
-所以它可以整目录拷到别的项目里，用一个原生 `Cesium.Viewer` 就能跑起来 ——
-见 `examples/host-cesium.html`（[`src/plugin/README.md`](src/plugin/README.md) 有完整 API）：
+所以它可以整目录拷到别的项目里，用一个原生 `Cesium.Viewer` 就能跑起来。
+
+### 2.1 接入写法
+
+```js
+import { Overlay } from './src/plugin/index.js';
+
+// 宿主自己的 viewer：控件、影像、地形、相机操作都归 Cesium 管，插件不碰
+const viewer = new Cesium.Viewer('cesiumContainer', { /* ... */ });
+
+const overlay = new Overlay({
+  viewer,
+  origin: { lon: 112.17553, lat: 37.20048 },  // 局部 ENU 原点（x 东 / y 上 / z 南）
+  far: 800,          // 远裁剪按场景尺度收：越小深度精度越高，投影才不偏
+  drive: 'postRender', // 寄生宿主的渲染循环；'raf' 则由插件统一驱动两层
+});
+
+await overlay.addSplat({ url: './assets/model.splat', depth: 'auto' });      // 3DGS + 自动深度代理
+await overlay.addMesh({ url: './assets/mesh/building.glb', targetHeight: 12 }); // 按高度归一化、落地
+const cam = overlay.addProjector({                                           // 一台投影机
+  id: 'cam-01', pos: [19, 8, 18], target: [-2, 4, -6], fovH: 62, src: './assets/video.mp4',
+});
+
+cam.setSource(nextVideoEl);        // 运行时可换画面：URL / <video> / MediaStream / Texture
+cam.setPose(pos, target);          // 运行时可换机位
+overlay.setDepthOcclusion(false);  // 深度融合开关
+```
+
+| 你想做的事 | 调用 |
+| --- | --- |
+| 3DGS / GLB 进场景 | `addSplat()` / `addMesh()`，或 `buildScene(overlay, json)` 一次建场 |
+| 视频投到三维表面 | `addProjector()` + `setSource()`，每路自带投影机深度图 |
+| 让模型挡住光 | `overlay.markOccluder(root)`（内部打 `SHADOW_LAYER`） |
+| 点选 / 反查 | `overlay.pick(x, y)`、`projectToProjector()`、`rayFromProjector()` |
+| 飞行 / 定位 | `flyToPose()` / `setPose()` / `flyToDegrees()` |
+| 自定义绘制 | `overlay.on('beforeRender', fn)`（动画、画面绘制放这里） |
+
+完整参数与边界说明在 [`src/plugin/README.md`](src/plugin/README.md)。
+
+示例页这么跑：
 
 ```bash
 python -m http.server 8080
@@ -285,6 +328,10 @@ python -m http.server 8080
 插件只是在 `viewer.container` 里叠了一张透明 canvas，把相机每帧同步过来。
 3DGS、GLB、两路视频投影全部来自 `examples/scene.json` 这份配置。
 
+演示页用的是同一套引擎，只是内容换成了程序化古建与 4 路通道：
+
+![插件版 3DGS 近景](screenshots/17-插件版-3DGS近景.png)
+
 ---
 
 ### 目录
@@ -293,15 +340,18 @@ python -m http.server 8080
 index.html              界面结构 / importmap
 styles/main.css         深色玻璃拟态 UI
 examples/               ★ 接入示例：原生 Cesium viewer + 插件（不碰宿主代码）
-  host-cesium.html      这一页只做了三件事：建 viewer、挂 Overlay、按 JSON 建场
+  host-cesium.html      页面骨架 + importmap
+  host-cesium.js        全部逻辑：建 viewer、挂 Overlay、按 JSON 建场
   scene.json            声明式配置：原点 / 3DGS / GLB / 两路投影机
 src/
-  plugin/               ★ 引擎（可整目录拷到别的 Cesium 项目，见 plugin/README.md）
+  plugin/               ★ 引擎（可整目录拷到别的 Cesium 项目）
+    README.md            插件文档：接入写法、API、移植清单、边界
     overlay.js           叠加层：画布、相机跟随、帧驱动、内容注册、合成、拾取
     projector.js         投影机：相机 + 画面纹理 + 投影机深度图 + 视锥/图标
     splat.js             3DGS 内容（Spark）+ 深度代理延后加载
     mesh.js              glTF/GLB 加载与归一化
     scene.js             声明式建场：一份 JSON → 地面/3DGS/模型/投影机
+    index.js             对外出口（宿主只 import 这一个文件）
     compositor.js        RT + 深度重建 + 多路视频融合
     projectionShadow.js  投影机视角深度图：谁挡住了光
     splatDepth.js        3DGS 表面深度（点云不写主深度缓冲）
@@ -315,8 +365,9 @@ src/
   textures.js           程序化贴图（石板 / 青砖 / 木格栅 / 瓦垄 / 匾额）
   ui.js                 面板、通道列表、缩略图、时钟
   scene/site.js         楼阁 / 牌楼 / 店铺 / 城墙 / 树 / 行人（并产出监控画面用的代理体积）
-  scene/splats.js       3DGS 渲染器（Spark 回退用）+ SDF 采样生成点云
-  scene/channels.js     通道数据（位姿 / 视场角 / 画面元信息）
+  scene/splats.js       点精灵版 3DGS 渲染器（Spark 的回退实现）+ SDF 采样生成点云
+  scene/channels.js     把配置里的机位转成向量，给 UI / 监控画面 / 拾取读同一份数据
+                        （相机、视锥、图标这些运行时物件由插件的 Projector 提供）
   scene/feed.js         按通道位姿实时绘制"监控画面"（与三维场景共用几何，投影后自然对齐）
 assets/                 model.splat（1.9M 高斯）/ video.mp4 / mesh/demo.glb
 tools/                  PLY/SPLAT 转换、探测、截图等脚本
@@ -350,10 +401,13 @@ tools/                  PLY/SPLAT 转换、探测、截图等脚本
 - **真实 3DGS**：`tools/convert_ply.mjs` → `tools/convert_splat.mjs` 换出新的 `model.splat`，
   再改 `SCENE.splats.url / position`。深度代理自动从 `.splat` 抽样，不再需要同步 `depth.bin`。
 - **真实 Mesh**：往 `SCENE.meshes` 里加一项，见下节「4.1 换成外部 Mesh 模型」。
-- **真实视频流**：当前已是真实 MP4 接入（`assets/video.mp4`），界面上可给每一路单独换成任意本地视频。
+- **视频流**：当前已是真实 MP4 接入（`assets/video.mp4`），界面上可给每一路单独换成任意本地视频。
   换成 RTSP 时把 `<video>` 源换成 WebRTC/HLS 播放器，`feed.setVideo(videoEl)` 与投影管线无需改动。
-- **卫星影像**：`createViewer()` 中 `baseLayer: false` 改为
-  `baseLayer: new Cesium.ImageryLayer(new Cesium.UrlTemplateImageryProvider({...}))`。
+- **卫星影像**：改 `SCENE.imagery`（`provider / key / layer / scheme / tint`），见 1.3 节；
+  由 `applyImagery(viewer, cfg)` 建图层，不碰主相机与地形。
+
+> 换到**别的 Cesium 项目**时这套用法不变：`src/plugin/` 与 `src/config/` 一起拷走，
+> 再把 `config/scene.js` 换成自己的原点、模型和视频即可；不想写代码就用 `examples/scene.json` 那种 JSON 形态。
 
 ---
 
@@ -413,8 +467,12 @@ meshes: [
   因此有起伏的地区，影像会有正射位移，也不存在"地形遮挡三维物体"的效果。
 - 点云深度代理默认按 1/3 抽样（`SCENE.splats.depthStride = 3`），投到点云上时边缘会有半个像素级的台阶；
   需要更精细把它改成 1（体积、开销各翻 3 倍），模型的下载量也会随之变成整份 `.splat`。
-- **外部模型只支持一个像素尺度**：`SCENE.meshes` 里可以放多个模型，但它们的材质都会被强制成
-  不透明 + `FrontSide`（见 4.1 注意事项）；真正的玻璃幕墙/植被贴片需要单独处理。
+- **外部模型的材质会被规范化**：`SCENE.meshes` 里可以放多个模型，但加载时统一强制
+  不透明 + `FrontSide + depthWrite`（见 4.1 注意事项），真正的玻璃幕墙 / 植被贴片需要单独处理。
+- **一个场景一个 ENU 原点**：`Overlay` 的 `origin` 决定整层局部坐标；跨城市级的场景
+  （几百公里以上）不适合用同一套局部坐标，按区域各建一层更稳。
+- **插件画布默认 `z-index: 1`**：它在 Cesium 画布之上、宿主 UI 之下。宿主的浮动面板请给
+  `z-index ≥ 2`，否则带 `backdrop-filter` 的面板会被画布挡住而不绘制（命中测试还在，很容易误判成"面板丢了"）。
 - 多路同时投影时每路默认引用同一个演示视频，但界面已支持**每路单独换本地视频**；
   4 路各挂一个 `<video>`，同时投影就是 4 路并发解码。若视频源不可用，`SyntheticFeed` 会自动回退到
   "按相机位姿实时绘制"的模拟画面，投影管线保持不变。
