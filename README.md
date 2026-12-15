@@ -16,7 +16,8 @@
 
 融合能力本身已经抽成**可移植插件**（`src/plugin/`）：只依赖一个已有的 `Cesium.Viewer` + 一个经纬度原点，
 不建 viewer、不接管地形影像与控件，可整目录拷进任意 Cesium 项目 ——
-接入写法见 [2.1](#21-接入写法)，示例见 [`examples/host-cesium.html`](examples/host-cesium.html)。
+**技术路线、设计思想与实现原理见[第 2 章](#2-技术架构与设计原理)**，
+接入写法见 [2.9](#29-接入写法)，示例见 [`examples/host-cesium.html`](examples/host-cesium.html)。
 
 ---
 
@@ -227,7 +228,7 @@ imagery: {
 
 ---
 
-## 2. 技术架构
+## 2. 技术架构与设计原理
 
 ```
 Cesium Viewer（地理底图 / 相机 / 交互）      ← 地理坐标真值
@@ -278,7 +279,180 @@ src/main.js + src/scene/*   建筑、通道、监控画面、面板、拖动编�
 引擎这一层没有任何 `main.js` 的东西：不知道有"平遥"、不知道有 4 路通道、也不含 UI。
 所以它可以整目录拷到别的项目里，用一个原生 `Cesium.Viewer` 就能跑起来。
 
-### 2.1 接入写法
+### 2.1 设计思想：为什么是这条技术路线
+
+这个项目要同时满足三件事，它们彼此之间有天然矛盾：
+
+1. **地理真值**由 Cesium 提供（WGS84 坐标、影像、地形、相机交互）；
+2. **精细三维内容**里有一部分是 AI 重建的 **3DGS 半透明点云**，不是传统 Mesh；
+3. **视频投影**要求「每个屏幕像素反推出它落在哪个三维表面上」，这必须能逐像素采到深度。
+
+由此确定了四条路线决策，整份代码都是这四条的自然推论：
+
+| 决策 | 选择 | 理由 / 代价 |
+| --- | --- | --- |
+| 与宿主的关系 | **叠加层，不接管** | 只在 `viewer.container` 里叠一张透明 canvas（`alpha:true` + `premultipliedAlpha:true`），相机每帧同步。宿主零改动，影像/地形/控件/交互全归 Cesium。**代价**：three 内容与 Cesium 地形、Entity 之间不做深度互遮挡（见[第 5 章](#5-已知限制)）——本场景是平坦场地，可接受 |
+| 两个引擎的耦合方式 | **两个 WebGL 上下文 + 相机同步** | three 用自己的 renderer/canvas，不共享 Cesium 的 GL 上下文。像素对齐靠三件事：位置/朝向/up 全取自 Cesium 相机、FOV 从 Cesium 投影矩阵反解、near/far 自己收口。这样插件与 Cesium 版本/渲染节奏彻底解耦 |
+| 视频投影放哪边 | **必须在 three 侧** | 需要两样只有 three 管线才拿得到的数据：① 可采样的**主深度缓冲**（按像素反投影世界点）；② **投影机视角深度图**（判断光被谁挡）。Cesium 的模型渲染在自己的上下文里，两者都拿不到——所以外部 glTF 也要在 three 里再加载一遍（见 [4.1](#41-换成外部-mesh-模型)） |
+| 3DGS 怎么渲染 | **Spark + 独立深度代理** | Spark 走 EWA 协方差投影 + 全局深度排序 + alpha 累积，比手写点精灵（写深度会看到圆片鳞片、半透明会透出背面）质量高。**代价**：Spark 不写主深度缓冲 → 必须另渲一张点云深度图，否则投影会按「点云背后的背景」求 UV，表现为穿过模型 |
+
+一句话概括设计思想：**Cesium 管「在哪里」，three 管「是什么样」，深度把两者缝起来，而所有投影/遮挡问题最终都归结为「这个像素对应的世界点到底在哪」。**
+
+### 2.2 坐标与相机：两套引擎如何像素级对齐
+
+**坐标约定**：three 侧 `x = 东、y = 上、z = 南`（右手系，因为 ENU 里 `e × u = −n`）。`GeoFrame`（`geo.js`）用
+`Cesium.Transforms.eastNorthUpToFixedFrame` 建 ENU ↔ ECEF 的互逆矩阵：
+
+```
+toEcef(v):  局部 (x, y, z) → ENU (x, −z, y) → 乘 enuToEcef → ECEF
+toLocal(c): ECEF → 乘 ecefToEnu → ENU (e, n, u) → 局部 (x, y, z) = (e, u, −n)
+```
+
+一套场景对应一个 `origin`，所以 `GeoFrame` 做成**实例**而非模块单例——同一个页面可以挂多个不同原点的 overlay。天地图影像是 CGCS2000，与 WGS84 的椭球差异在厘米级，可直接混用；真正的误差来源是「1985 国家高程基准 vs 椭球高」，与这里的换算无关。
+
+**相机同步**（`_syncCamera()`）每帧做三件事：
+
+- `camera.positionWC` → `toLocal` → three 相机位置；`directionWC` / `upWC` → `dirToLocal` → `up` + `lookAt(position + direction)`；
+- **FOV 反解**：从 Cesium 投影矩阵的 `P[5]` 得 `fovY = 2·atan(1/|P[5]|)`，于是屏幕映射逐像素一致；
+- **深度范围自己控**：`near = 0.35`、`far = 800`（可配），不用 Cesium 的远裁剪面——Cesium 的 far 动辄上亿，会把深度精度吃光（见 [2.6](#26-深度精度为什么-far-要收为什么要存线性距离)）。
+
+拾取用同一个 `three.camera` 发 `Raycaster`，所以「看到的」和「点到的」天然对齐；RT 尺寸取 `drawingBufferSize`，保证离屏缓冲与画布同分辨率。
+
+### 2.3 帧驱动与一帧内的执行顺序
+
+**两种驱动**（`drive` 参数）：
+
+- `postRender`（默认）：寄生在宿主的 `viewer.scene.postRender` 事件上。宿主无论用默认循环、`useDefaultRenderLoop=false`、`requestRenderMode` 还是多视口，插件都能跟对帧，且**不用改宿主一行代码**。
+- `raf`：插件自己开一条 `requestAnimationFrame`，先 `viewer.render()`（相机状态在这一步定稿）再跑 three 管线，两层面零延迟；此时可选择接管宿主的渲染循环。
+
+两种模式都按 `maxFps`（默认 60）收口，并有 `_inFrame` 重入保护——宿主一帧里可能触发多次 `postRender`，不收口会把整条管线重复跑满主线程。
+
+**一帧内的严格顺序**（`_frame()`）：
+
+```
+1. _syncCamera                          相机同步（位置 / 朝向 / FOV）
+2. projectors.updateMatrices / updateViz 投影机矩阵与视锥可视化
+3. emit 'beforeRender'                  宿主更新自己的内容（动画、监控画面、点云排序）
+4. splatDepth.render                    3DGS 表面深度图（仅当 3DGS 可见）
+5. projectionShadow.render ×N           每台参与投影的相机各出一张「投影机深度图」
+6. compositor.renderWorld               layer 0 → 颜色 RT + 主深度纹理
+7. compositor.composite                 逐路全屏合成视频 → 画布
+8. compositor.renderOverlay             layer 1 标记（不清屏，压在最上层）
+9. emit 'afterRender' / FPS 统计
+```
+
+顺序不能换：深度图必须在世界渲染前算好；合成必须读世界 RT；叠加层必须最后画且不清屏。
+
+### 2.4 深度体系：三张深度图各管什么
+
+这是整套设计的核心。**所有投影与遮挡问题都在这三张图上做判定**：
+
+| 名称 | 载体 | 存的是什么 | 谁写入 | 回答的问题 |
+| --- | --- | --- | --- | --- |
+| `tDepth`（主深度） | `compositor.depthTexture`，`DepthTexture` / `UnsignedInt` | 窗口深度 `[0,1]` | layer 0 的 **Mesh**（3DGS 不写） | 观察方向：这个屏幕像素对应的世界点在哪 |
+| `tSplatDepth`（点云深度） | `SplatDepth.rt` 的颜色纹理 R 通道，HalfFloat | 窗口深度 `gl_FragCoord.z`（`uLinMode=0`），与 `tDepth` **同量纲**，可直接 `min()` | 抽样后的点云点精灵（强制写深度） | 观察方向：3DGS 像素要用**自己的表面深度**求 UV，而不是背后背景 |
+| `tProjDepth`（投影机深度） | `ProjectionShadow.rt` 的颜色纹理 R 通道，HalfFloat | **线性距离 / far**（`uLinMode=1`） | layer 2 的 Mesh + 点云代理，从**投影机视角**渲染 | 投影方向：这束光在到达该表面前有没有被挡住 |
+
+两个关键设计点：
+
+- **深度写进颜色纹理，而不是直接采样 DepthTexture**：部分 WebGL2 组合下 `sampler2D` 采 `DepthTexture` 会返回 0，导致遮挡判定整片失效。颜色纹理可移植得多。
+- **「观察方向」与「投影方向」是两个独立问题**：前者决定视频贴在哪（贴合），后者决定哪块地面该处在阴影里（遮挡）。两者用不同的深度图、不同的比较方式，不要混为一谈。
+
+`SplatDepth` 由 `.splat` 运行时自动生成：`depthStride=3` 抽样、点半径乘 `sqrt(stride)` 放大防漏缝，HTTP Range 只下载文件前 1/3（`tools/serve-range.mjs` 支持；普通静态服务器会回退到整文件读取，结果一致）。
+
+### 2.5 视频空间投影：从屏幕像素到投影机 UV
+
+合成着色器（`compositor.js` 的 `COMPOSITE_FRAG`）对**每个有几何体的像素**做下面这套计算：
+
+**① 取该像素的最前表面深度**
+
+```
+d = tDepth(uv)
+若中心像素确有点云覆盖（tSplatDepth(uv) < 0.9999）：
+    d = min(d, splatDepth(uv))     // splatDepth = 3×3 邻域最小值，补点间 1~2 px 缝隙
+```
+
+注意「覆盖判定」用**中心像素**、`min` 滤波只用于**取更准确的深度**：若把滤波结果拿来扩大覆盖范围，点云深度会扩散到相邻 Mesh 像素，视频会整体错位、穿到建筑背面。
+
+**② 由深度重建世界点**（深度融合开启时）
+
+```
+ndc   = (2u−1, 2v−1, 2d−1, 1)
+view  = P⁻¹ · ndc;   view /= view.w
+world = camera.matrixWorld · view        // uInvProj = P⁻¹, uInvView = matrixWorld
+```
+
+关闭深度融合时退化为 `world = 相机位置 + 视线方向 × 16 m`（固定距离的屏幕空间叠加，会穿透前景物体——这是给对比演示用的）。
+
+**③ 投回投影机求 UV**
+
+```
+clip = P_proj · V_proj · world
+uv_p = (clip.xy / clip.w) * 0.5 + 0.5       // 落在 [0,1] 内才采样视频，边缘 smoothstep 羽化
+```
+
+**④ 投影方向遮挡判定**（`projectorVisibility`）
+
+```
+recvZ = projLinear(pc.z*0.5+0.5),  projLinear(d) = n·f / (f − d·(f−n))
+bz    = tProjDepth(uv_p) · far                  // 该方向记录的最近表面
+bz ≈ far           → 投影机看不到这个面（背面）→ 不给投影
+bz + bias < recvZ  → 被挡住（2×2 PCF 软化边缘）
+bias  = clamp(0.10 + 斜率·0.5, 0.10, 0.45)      // 斜率自适应，避免墙面斜条纹
+```
+
+这里**不用 `dFdx` 求几何法线**来剔除背面：软件渲染下导数恒为 0 或 NaN，会把整面墙误剔除。改用「阴影图里有没有该面的深度」作判据，既可靠又顺带解决了背面问题（阴影图用 `FrontSide`，背面不写深度）。
+
+**⑤ 混合**：投影亮度随投距缓慢衰减（30→100 m 降到 0.2），按表面反照率调制以保留石面纹理，强度随滑块渐进（中档只叠一层光，拉满才完全成像）。最后 `alpha = max(alpha, strength × 1.7)` 补足覆盖处的 alpha——叠加画布是与 Cesium 按 alpha 混合的，点云自身 alpha < 1 时投影会被底图稀释，这正是「强度拉满仍显透明」的真因。
+
+### 2.6 深度精度：为什么 far 要收、为什么要存线性距离
+
+透视投影下，窗口深度与视空间距离 `z` 的关系是：
+
+```
+d_win = f/(f−n) − f·n / ((f−n)·z)          // z = n → 0, z = f → 1
+```
+
+绝大多数精度都堆在近处，`far` 越大、远处挤得越狠：
+
+- `far = 6000` 时，30 m 处的深度误差约 **0.9 m**，投影会系统性错位；收到 `far = 800` 后误差降到可接受范围。这就是 `Overlay.far` 默认 800、并反复强调「按场景尺度收」的原因。
+- HalfFloat 存**窗口深度**时，在 0.99 附近的量化步长约 `5×10⁻⁴`，换算到 30 m 处是 **1 m 以上**的误差——固定 bias 和斜率 bias 都盖不住，会把整面墙系统性地误判成「被遮挡」。
+
+**对策：需要比较远近的地方一律改存「线性距离 / far」**：
+
+```
+lin = n·f / (f − d_win·(f−n))       // 反解回米，再除以 far 存进 HalfFloat
+30 m / far=100 m = 0.3 处，HalfFloat 精度约 2 cm —— 判定才可靠
+```
+
+有个容易踩的坑：`gl_FragCoord.z` **本身已是 `[0,1]` 窗口深度**，代入上式时不能再 `×2−1`；一旦当成 `[-1,1]` 的 NDC，远近关系会整体反掉。
+
+于是形成两套口径：`tDepth` 用 `UnsignedInt` 的深度纹理（窗口深度精度足够，且要与点云深度直接 `min`）；`tProjDepth` 用 HalfFloat 颜色纹理存线性距离（需要跨表面比较精度）。`SplatDepth` 同一张贴图在两种场合切换 `uLinMode`：主合成输出窗口深度与 `tDepth` 同量纲，写进阴影图时切到线性距离/far，否则点云像素与 Mesh 像素量纲不一致，遮挡判定会整体错乱。
+
+### 2.7 图层分工：layer 0 / 1 / 2
+
+three 的 `layers` 机制把三类内容彻底隔离，避免「全屏合成 quad、视锥、图标混进深度图」：
+
+| layer | 内容 | 渲染时机 | 特点 |
+| --- | --- | --- | --- |
+| **0** | Mesh 建筑、GLB、地面、3DGS | `renderWorld` → 颜色 RT + 主深度 | 唯一参与深度重建的层，写颜色 + 深度 |
+| **1**（`OVERLAY_LAYER`） | 视锥线框、图标、选中环、定位标记 | `renderOverlay`，`autoClear=false` | 合成之后单独画，**刻意设计为永不被遮挡** |
+| **2**（`SHADOW_LAYER`） | `markOccluder()` 标记的 Mesh、点云代理 | 每台投影机的 shadow pass | 只写深度；`FrontSide` 使背对投影机的面不写深度，从而正确判为阴影 |
+
+同一个 Mesh 可以同时属于 0 和 2：注册时用 `layers.enable(SHADOW_LAYER)`（而非 `set`）叠加标记，主渲染与阴影渲染互不干扰。阴影图背景填 1.0（最远），未被覆盖的方向不会被误判成很近的遮挡物。
+
+### 2.8 多路同时投影：逐路全屏 pass 与 ping-pong
+
+多路投影**不是**把视频先拼成一张再投，而是每路各跑一趟全屏合成：
+
+```
+第 i 路：读「上一路的输出纹理」→ 叠加本路视频 → 写到下一张缓冲（ping-pong，两张 acc 交替）
+最后一路 → 直接写到画布；深度纹理始终是世界 RT 的那张（重建世界点用，不随路数变）
+```
+
+每路带自己的 `P·V` 矩阵、视频纹理、投影机深度图，因此叠加后每一路的贴合与遮挡互不干扰。路数 > 1 时投影机深度图统一降到 512²（总像素量级不变），退出投影的通道会释放自己的深度图。
+
+### 2.9 接入写法
 
 ```js
 import { Overlay } from './src/plugin/index.js';
