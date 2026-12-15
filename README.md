@@ -493,7 +493,7 @@ overlay.setDepthOcclusion(false);  // 深度融合开关
 | 飞行 / 定位 | `flyToPose()` / `setPose()` / `flyToDegrees()` |
 | 自定义绘制 | `overlay.on('beforeRender', fn)`（动画、画面绘制放这里） |
 
-完整参数与边界说明在 [`src/plugin/README.md`](src/plugin/README.md)。
+完整的参数 API（每个类 / 方法的全部选项与默认值）与边界说明见 [`src/plugin/README.md`](src/plugin/README.md#3-api-参考)。
 
 示例页这么跑：
 
