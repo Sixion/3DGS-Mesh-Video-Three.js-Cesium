@@ -1,6 +1,36 @@
 # GeoThree Overlay —— Cesium × three.js 融合插件
 
-把 three.js 当成**一个可插拔的图层**挂到任意已有的 Cesium 项目上，提供三样东西：
+把 three.js 当成**一个可插拔的图层**挂到任意已有的 Cesium 项目上，提供三样东西：3DGS 实景、
+glTF/GLB 模型、监控视频深度投影，以及配套的坐标换算、相机跟随、拾取与视锥可视化。
+
+## 作为 npm 包安装
+
+```bash
+npm install @sixion/geothree-overlay three @sparkjsdev/spark
+```
+
+- `three` 与 `@sparkjsdev/spark` 是 **peerDependencies**（必须与宿主共享同一实例，否则 `instanceof`
+  判定与全局排序会失效）；只用 Mesh、不用 3DGS 时可以不安 Spark。
+- **Cesium 不由本包引入**：插件通过全局 `window.Cesium` 取类型（见 `geo.js` / `imagery.js`）。
+  在宿主页面里先加载 Cesium（`<script>` 或 `import * as Cesium from 'cesium'; window.Cesium = Cesium;`），
+  再 import 本包。Cesium 的静态资源（`CESIUM_BASE_URL`）也由宿主配置。
+- 本包是**未打包的 ES module**，`three/addons/*` 这类裸模块名由宿主的构建器解析：
+  - **Vite / Webpack / Rollup**：直接 `import { Overlay } from '@sixion/geothree-overlay'` 即可。
+  - **无构建器**：用 importmap 把裸模块名映射到本地文件（见仓库根 `examples/host-cesium.html`）。
+
+```js
+import * as Cesium from 'cesium';
+window.Cesium = Cesium;                       // 必须在 import 本包之前
+const { Overlay } = await import('@sixion/geothree-overlay');
+const viewer = new Cesium.Viewer('cesiumContainer');
+const overlay = new Overlay({ viewer, origin: { lon: 112.17553, lat: 37.20048 } });
+```
+
+完整可运行示例见仓库的 [`examples/npm-consumer/`](https://github.com/Sixion/3DGS-Mesh-Video-Three.js-Cesium/tree/main/examples/npm-consumer)（Vite 项目，从包名消费本包）。
+
+---
+
+提供三样东西：
 
 1. **3DGS 实景**（Spark 渲染）+ 点云表面深度（视频能贴在点云上而不是穿过去）；
 2. **glTF / GLB 模型**（在 three 里加载，与 Cesium 场景同屏、同深度）；
@@ -46,7 +76,7 @@ await buildScene(overlay, {
 });
 ```
 
-完整示例见 [`examples/host-cesium.html`](../../examples/host-cesium.html)：
+完整示例见仓库的 [`examples/host-cesium.html`](https://github.com/Sixion/3DGS-Mesh-Video-Three.js-Cesium/blob/main/examples/host-cesium.html)：
 一个**原生 Cesium Viewer**（控件、影像都是 Cesium 自己的）+ 两路投影 + 3DGS + GLB，
 配置来自 `examples/scene.json`。
 
@@ -177,3 +207,26 @@ Cesium 的 `Model` 渲染在自己的 WebGL 上下文和深度缓冲里，插件
 - **投影机深度图是平面透视投影**：真实投影仪的梯形校正/镜头畸变不支持，需要时在 `src` 纹理侧预畸变。
 - **`premultipliedAlpha` 依赖**：叠加画布必须保持 `alpha:true` + 预乘，宿主不要把插件 canvas 的
   `z-index` 调到自己的 UI 之上（默认 1，面板用 5 即可）。
+
+---
+
+## 7. 发布到 npm
+
+本目录本身就是一个包（`@sixion/geothree-overlay`，未打包的 ES module）。发布者在此目录操作：
+
+```bash
+cd src/plugin
+npm version patch|minor|major     # 改版本
+npm pack --dry-run                # 预览会被发布的文件（只有 *.js + README + LICENSE + package.json）
+npm publish --access public       # scoped 包首次发布需 --access public
+```
+
+`peerDependencies` 只声明 `three` 与 `@sparkjsdev/spark`，**不含 cesium**——Cesium 由宿主以全局方式提供，
+把它列成依赖会强制装一份用不到的副本。发布前确认：
+
+- `index.js` 的导出清单就是对外 API，内部模块不要直接引用（没有子路径导出）；
+- 裸模块名 `three` / `three/addons/*` / `@sparkjsdev/spark` 保持原样，交给宿主构建器解析；
+- 不要引入任何 `src/main.js` / 演示内容 —— 引擎层不依赖业务代码。
+
+本地验证包能否被正常消费：仓库的 [`examples/npm-consumer/`](https://github.com/Sixion/3DGS-Mesh-Video-Three.js-Cesium/tree/main/examples/npm-consumer)
+用 `file:../../src/plugin` 从包名 import，跑 `npm install && npm run build && npm run dev` 即可。

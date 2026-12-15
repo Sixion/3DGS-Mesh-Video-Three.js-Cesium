@@ -15,9 +15,15 @@
 > 全部运行时资源本地化（`vendor/`），无外网依赖，`python -m http.server` 起服务即可运行。
 
 融合能力本身已经抽成**可移植插件**（`src/plugin/`）：只依赖一个已有的 `Cesium.Viewer` + 一个经纬度原点，
-不建 viewer、不接管地形影像与控件，可整目录拷进任意 Cesium 项目 ——
-**技术路线、设计思想与实现原理见[第 2 章](#2-技术架构与设计原理)**，
-接入写法见 [2.9](#29-接入写法)，示例见 [`examples/host-cesium.html`](examples/host-cesium.html)。
+不建 viewer、不接管地形影像与控件。它同时是一个 **npm 包 `@sixion/geothree-overlay`**，三种消费方式：
+
+| 方式 | 适合 | 示例 |
+| --- | --- | --- |
+| **npm 包** | 已有 Vite/Webpack 等项目 | [`examples/npm-consumer/`](examples/npm-consumer/)（`npm install` 后从包名 import） |
+| 整目录拷贝 | 想改插件源码 | 把 `src/plugin/` 拷进项目，相对路径 import |
+| importmap + vendor | 零构建、纯静态托管 | [`examples/host-cesium.html`](examples/host-cesium.html) |
+
+**技术路线、设计思想与实现原理见[第 2 章](#2-技术架构与设计原理)**，接入写法见 [2.9](#29-接入写法)。
 
 ---
 
@@ -514,12 +520,15 @@ python -m http.server 8080
 index.html              界面结构 / importmap
 styles/main.css         深色玻璃拟态 UI
 examples/               ★ 接入示例：原生 Cesium viewer + 插件（不碰宿主代码）
-  host-cesium.html      页面骨架 + importmap
+  host-cesium.html      无构建器版：页面骨架 + importmap
   host-cesium.js        全部逻辑：建 viewer、挂 Overlay、按 JSON 建场
   scene.json            声明式配置：原点 / 3DGS / GLB / 两路投影机
+  npm-consumer/         ★ npm 包消费示例：独立 Vite 项目，从包名 import
 src/
-  plugin/               ★ 引擎（可整目录拷到别的 Cesium 项目）
-    README.md            插件文档：接入写法、API、移植清单、边界
+  plugin/               ★ 引擎 = npm 包 @sixion/geothree-overlay（可整目录拷贝）
+    package.json         包元数据：exports / peerDependencies / files
+    README.md            插件文档：npm 安装、API、移植清单、发布流程
+    LICENSE              随包发布的 Apache-2.0 许可证
     overlay.js           叠加层：画布、相机跟随、帧驱动、内容注册、合成、拾取
     projector.js         投影机：相机 + 画面纹理 + 投影机深度图 + 视锥/图标
     splat.js             3DGS 内容（Spark）+ 深度代理延后加载

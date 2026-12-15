@@ -1,0 +1,47 @@
+{
+  "name": "@sixion/geothree-overlay",
+  "version": "1.0.0",
+  "description": "Cesium × three.js 融合叠加层：把 3DGS 实景、glTF/GLB 模型与监控视频深度投影挂到任意 Cesium Viewer",
+  "type": "module",
+  "main": "./index.js",
+  "module": "./index.js",
+  "exports": {
+    ".": {
+      "import": "./index.js",
+      "default": "./index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "*.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {},
+  "peerDependencies": {
+    "three": ">=0.160.0",
+    "@sparkjsdev/spark": ">=2.4.0"
+  },
+  "peerDependenciesMeta": {
+    "@sparkjsdev/spark": {
+      "optional": true
+    }
+  },
+  "keywords": [
+    "cesium",
+    "threejs",
+    "3dgs",
+    "gaussian-splatting",
+    "spark",
+    "video-projection",
+    "overlay"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sixion/3DGS-Mesh-Video-Three.js-Cesium.git",
+    "directory": "src/plugin"
+  },
+  "homepage": "https://github.com/Sixion/3DGS-Mesh-Video-Three.js-Cesium/tree/main/src/plugin"
+}

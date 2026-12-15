@@ -1,0 +1,22 @@
+{
+  "name": "geothree-overlay-npm-consumer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "独立示例：以 npm 包方式消费 @sixion/geothree-overlay（Vite + Cesium + three + Spark）",
+  "scripts": {
+    "assets": "node scripts/copy-cesium.mjs && node scripts/copy-assets.mjs",
+    "dev": "npm run assets && vite",
+    "build": "npm run assets && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@sixion/geothree-overlay": "file:../../src/plugin",
+    "@sparkjsdev/spark": "^2.4.0",
+    "cesium": "^1.148.1",
+    "three": "^0.180.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}

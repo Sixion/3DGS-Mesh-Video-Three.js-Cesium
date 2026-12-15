@@ -1,0 +1,5 @@
+node_modules/
+dist/
+# 演示资源由 npm run assets 从仓库 assets/ 硬链接生成，不入库
+public/cesium/
+public/assets/
